@@ -80,10 +80,6 @@ export const getAccountStatsFocusSeconds = (
 ) => {
   if (!isProductiveFocusLog(entry)) return 0;
 
-  if (entry.source !== 'manual' && isMiniPomodoroCompleteReason(entry.reason)) {
-    return MINI_POMODORO_SECONDS;
-  }
-
   return getPositiveDurationSeconds(entry.duration);
 };
 

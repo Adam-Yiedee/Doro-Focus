@@ -285,6 +285,13 @@ export const getCompletedPhaseDuration = ({
     ? (mode === 'work' ? snapshot.phaseStartWorkTime : snapshot.phaseStartBreakTime)
     : null;
   if (typeof runtimeStartDuration === 'number' && Number.isFinite(runtimeStartDuration) && runtimeStartDuration > 0) {
+    // Runtime anchors can change (for example when locking the timer) without
+    // flushing the activity log. Credit the whole unlogged segment up to expiry.
+    const activityStartMs = activityStartIso ? Date.parse(activityStartIso) : NaN;
+    const phaseStartedAtMs = snapshot?.phaseStartedAtMs;
+    if (Number.isFinite(activityStartMs) && typeof phaseStartedAtMs === 'number' && Number.isFinite(phaseStartedAtMs)) {
+      return Math.max(0, (phaseStartedAtMs - activityStartMs) / 1000 + runtimeStartDuration);
+    }
     return Math.max(0, runtimeStartDuration);
   }
 

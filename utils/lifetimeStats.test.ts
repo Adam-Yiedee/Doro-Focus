@@ -174,7 +174,7 @@ describe('calculateLifetimeStatsFromData', () => {
     expect(stats.categoryBreakdown).toEqual({ Writing: 60 });
   });
 
-  it('uses canonical mini-pomo focus minutes when completed mini logs have short saved durations', () => {
+  it('does not inflate short completed mini segments into full preset durations', () => {
     const sessionStartMs = Date.parse('2026-03-12T09:00:00.000Z');
     const logs: LogEntry[] = Array.from({ length: 16 }, (_, index) => {
       const start = new Date(sessionStartMs + index * 15 * 60_000);
@@ -190,9 +190,9 @@ describe('calculateLifetimeStatsFromData', () => {
 
     const stats = calculateLifetimeStatsFromData([], logs, categories);
 
-    expect(stats.totalFocusHours).toBeCloseTo(4, 5);
-    expect(stats.totalPomos).toBeCloseTo(9.6, 5);
-    expect(stats.categoryBreakdown).toEqual({ Study: 240 });
+    expect(stats.totalFocusHours).toBeCloseTo(222 / 60, 5);
+    expect(stats.totalPomos).toBeCloseTo(222 / 25, 5);
+    expect(stats.categoryBreakdown).toEqual({ Study: 222 });
   });
 
   it('prefers raw same-day focus logs over larger archived compact session totals', () => {

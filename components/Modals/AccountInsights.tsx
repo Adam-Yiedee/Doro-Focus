@@ -8,9 +8,10 @@ import {
   WEEKDAY_SHORT_LABELS,
 } from '../../utils/accountInsights';
 import { getCategoryMapById, resolveLogEntryCategory } from '../../utils/categoryTracking';
-import { isProductiveFocusLog } from '../../utils/logClassification';
+import { isProductiveFocusLog, normalizeLogReason } from '../../utils/logClassification';
 import {
   formatPomodoroCount,
+  ACCOUNT_STATS_POMODORO_SECONDS,
   getAccountStatsPomodoroEquivalent,
   getPomodoroEquivalentWeight,
   isMiniPomodoroCompleteReason,
@@ -39,6 +40,7 @@ type FocusWindow = {
   pomodoroEquivalent: number;
   reasonCompletionWeight: number;
   isMiniPomo: boolean;
+  isPomodoroWork: boolean;
 };
 type BreakWindow = {
   startMs: number;
@@ -67,6 +69,7 @@ type SessionClockSession = {
   cycleOverlays: SessionClockCycle[];
   pomoDisplayValue: string;
   pomoDisplayUnit: string;
+  completedPomoCount: number | null;
   primaryColor: string;
 };
 type DailyCategoryBucket = {
@@ -448,6 +451,8 @@ const AccountInsights: React.FC<AccountInsightsProps> = ({
           pomodoroEquivalent: getAccountStatsPomodoroEquivalent(entry),
           reasonCompletionWeight: getPomodoroEquivalentWeight(entry),
           isMiniPomo: isMiniPomodoroCompleteReason(entry.reason),
+          isPomodoroWork: entry.source !== 'manual' && entry.type === 'work'
+            && !normalizeLogReason(entry.reason).startsWith('grace period'),
         };
       })
       .filter((window): window is FocusWindow => Boolean(window));
@@ -520,6 +525,8 @@ const AccountInsights: React.FC<AccountInsightsProps> = ({
             ...window,
             segmentStartMs,
             segmentEndMs,
+            pomodoroEquivalent: (segmentEndMs - segmentStartMs) / (ACCOUNT_STATS_POMODORO_SECONDS * 1000),
+            reasonCompletionWeight: window.endMs <= clippedEndMs ? window.reasonCompletionWeight : 0,
             startMinutes: getMinutesOfDay(segmentStartMs),
             endMinutes: segmentEndMs >= dayEndMs ? 1440 : getMinutesOfDay(segmentEndMs),
           };
@@ -557,18 +564,11 @@ const AccountInsights: React.FC<AccountInsightsProps> = ({
         (sum, window) => sum + Math.max(0, window.pomodoroEquivalent),
         0,
       );
-      const miniPomoCount = sessionFocusWindows.reduce(
-        (sum, window) => sum + (window.isMiniPomo && window.reasonCompletionWeight > 0 ? 1 : 0),
-        0,
-      );
-      const hasOnlyMiniPomos = miniPomoCount > 0 && sessionFocusWindows.every((window) => (
-        window.isMiniPomo || window.reasonCompletionWeight <= 0
-      ));
-      const pomoDisplayNumber = hasOnlyMiniPomos ? miniPomoCount : totalPomoEquivalent;
+      const pomoDisplayNumber = sessionFocusWindows.length > 0
+        ? totalPomoEquivalent
+        : (session.focusMinutes || 0) / (ACCOUNT_STATS_POMODORO_SECONDS / 60);
       const pomoDisplayValue = formatPomodoroCount(pomoDisplayNumber);
-      const pomoDisplayUnit = hasOnlyMiniPomos
-        ? (miniPomoCount === 1 ? 'mini-pomo' : 'mini-pomos')
-        : (pomoDisplayNumber === 1 ? 'pomo' : 'pomos');
+      const pomoDisplayUnit = 'pomos of focus';
       const cycleOverlays: SessionClockCycle[] = buildSessionClockCycleOverlayWindows({
         focusWindows: sessionFocusWindows,
         breakWindows: sessionBreakWindows,
@@ -599,6 +599,7 @@ const AccountInsights: React.FC<AccountInsightsProps> = ({
         cycleOverlays,
         pomoDisplayValue,
         pomoDisplayUnit,
+        completedPomoCount: sessionFocusWindows.length > 0 ? cycleOverlays.length : null,
         primaryColor,
       });
       sessionsByDay.set(dateKey, existing);
@@ -997,7 +998,7 @@ const AccountInsights: React.FC<AccountInsightsProps> = ({
     ? {
         timeRange: formatSessionRange(selectedSessionEntry.session.startMs, selectedSessionEntry.session.endMs),
         totalTime: `${formatMinutesPrecise(selectedSessionEntry.session.durationMinutes)} total`,
-        pomos: `${selectedSessionEntry.session.pomoDisplayValue} ${selectedSessionEntry.session.pomoDisplayUnit}`,
+        pomos: `${selectedSessionEntry.session.pomoDisplayValue} ${selectedSessionEntry.session.pomoDisplayUnit}${selectedSessionEntry.session.completedPomoCount === null ? '' : ` · ${selectedSessionEntry.session.completedPomoCount} completed`}`,
       }
     : null;
   const bestWeekdayLabel = insights.mostProductiveWeekdays.weekdays.length > 0
@@ -1344,7 +1345,7 @@ const AccountInsights: React.FC<AccountInsightsProps> = ({
           transform: active ? 'translateY(-1px) scaleY(1.04)' : 'translateY(0) scaleY(1)',
           opacity: active ? 1 : 0.9,
         }}
-        aria-label={`${formatDateKeyStamp(lane.dateKey)} ${formatSessionRange(session.startMs, session.endMs)} ${formatMinutesPrecise(session.durationMinutes)} total session time ${session.pomoDisplayValue} ${session.pomoDisplayUnit}`}
+        aria-label={`${formatDateKeyStamp(lane.dateKey)} ${formatSessionRange(session.startMs, session.endMs)} ${formatMinutesPrecise(session.durationMinutes)} total session time ${session.pomoDisplayValue} ${session.pomoDisplayUnit}${session.completedPomoCount === null ? '' : `, ${session.completedPomoCount} completed`}`}
       >
         <span
           aria-hidden="true"

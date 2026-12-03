@@ -381,7 +381,7 @@ describe('computeAccountInsights', () => {
     expect(insights.dailyFocusTrend.find((point) => point.dateKey === today)?.pomodoros).toBeCloseTo(1.8, 5);
   });
 
-  it('uses canonical mini-pomo focus minutes when completed mini logs have short saved durations', () => {
+  it('does not inflate short completed mini segments into full preset durations', () => {
     const today = '2026-01-14';
     const formatTime = (minutes: number) => {
       const hour = Math.floor(minutes / 60).toString().padStart(2, '0');
@@ -403,13 +403,13 @@ describe('computeAccountInsights', () => {
       logs,
     });
 
-    expect(insights.today.focusMinutes).toBeCloseTo(240, 5);
-    expect(insights.today.pomodoros).toBeCloseTo(9.6, 5);
-    expect(insights.weekComparison.thisWeek.focusMinutes).toBeCloseTo(240, 5);
-    expect(insights.weekComparison.thisWeek.pomodoros).toBeCloseTo(9.6, 5);
+    expect(insights.today.focusMinutes).toBeCloseTo(222, 5);
+    expect(insights.today.pomodoros).toBeCloseTo(222 / 25, 5);
+    expect(insights.weekComparison.thisWeek.focusMinutes).toBeCloseTo(222, 5);
+    expect(insights.weekComparison.thisWeek.pomodoros).toBeCloseTo(222 / 25, 5);
     const todayTrend = insights.dailyFocusTrend.find((point) => point.dateKey === today);
-    expect(todayTrend?.focusMinutes).toBeCloseTo(240, 5);
-    expect(todayTrend?.pomodoros).toBeCloseTo(9.6, 5);
+    expect(todayTrend?.focusMinutes).toBeCloseTo(222, 5);
+    expect(todayTrend?.pomodoros).toBeCloseTo(222 / 25, 5);
   });
 
   it('keeps partial session-end work minutes in time-based pomos', () => {

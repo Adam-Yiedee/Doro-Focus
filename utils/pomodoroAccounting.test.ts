@@ -98,12 +98,12 @@ describe('pomodoro accounting', () => {
     })).toBeCloseTo(6.6, 5);
   });
 
-  it('uses the mini-pomo preset duration for completed mini-pomo focus time', () => {
+  it('keeps the recorded duration of a completed mini-pomo segment', () => {
     expect(getAccountStatsFocusSeconds({
       type: 'work',
       reason: MINI_POMODORO_COMPLETE_REASON,
       duration: 13 * 60,
-    })).toBe(15 * 60);
+    })).toBe(13 * 60);
 
     expect(getAccountStatsFocusSeconds({
       type: 'work',

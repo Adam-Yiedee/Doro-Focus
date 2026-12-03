@@ -199,6 +199,34 @@ describe('boundary catch-up policy', () => {
     })).toBe(900);
   });
 
+  it.each(['work', 'break'] as const)('credits the full unlogged %s segment after a runtime re-anchor', (mode) => {
+    const snapshot = createRuntimeSnapshot({
+      sourceTabId: TAB_ID,
+      phase: mode === 'work' ? 'running-work' : 'running-break',
+      nowMs: BASE_NOW + 10 * 60_000,
+      workTime: 15 * 60,
+      breakTime: 15 * 60,
+      allPauseTime: 0,
+      graceTotal: 0,
+    });
+    expect(getCompletedPhaseDuration({
+      snapshot, mode, nowMs: BASE_NOW + 27 * 60_000,
+      overflowSeconds: 2 * 60, activityStartIso: new Date(BASE_NOW).toISOString(),
+    })).toBe(25 * 60);
+  });
+
+  it('keeps a flushed category segment separate after re-anchoring', () => {
+    const segmentStart = BASE_NOW + 10 * 60_000;
+    const snapshot = createRuntimeSnapshot({
+      sourceTabId: TAB_ID, phase: 'running-work', nowMs: segmentStart,
+      workTime: 15 * 60, breakTime: 0, allPauseTime: 0, graceTotal: 0,
+    });
+    expect(getCompletedPhaseDuration({
+      snapshot, mode: 'work', nowMs: BASE_NOW + 25 * 60_000,
+      activityStartIso: new Date(segmentStart).toISOString(),
+    })).toBe(15 * 60);
+  });
+
   it('falls back to elapsed activity time when the runtime snapshot is unavailable', () => {
     expect(getCompletedPhaseDuration({
       snapshot: null,

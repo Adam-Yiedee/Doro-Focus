@@ -57,25 +57,59 @@ describe('buildSessionClockCycleOverlayWindows', () => {
     ]);
   });
 
-  it('attaches a completed break immediately after a completed pomo', () => {
+  it('ends a numbered pomo at focus completion rather than the following break', () => {
     expect(buildCycles([
       focus(0, 25, true),
       focus(45, 70, true),
     ], [
       rest(25, 35),
     ])).toEqual([
-      { index: 1, startMinute: 0, endMinute: 35 },
+      { index: 1, startMinute: 0, endMinute: 25 },
       { index: 2, startMinute: 45, endMinute: 70 },
     ]);
   });
 
-  it('keeps the final unattached break on the just-completed pomo', () => {
+  it('excludes the final break from the last numbered pomo', () => {
     expect(buildCycles([
       focus(0, 25, true),
     ], [
       rest(25, 32),
     ])).toEqual([
-      { index: 1, startMinute: 0, endMinute: 32 },
+      { index: 1, startMinute: 0, endMinute: 25 },
+    ]);
+  });
+
+  it('does not invent completions from long partial work or wall time across pauses', () => {
+    expect(buildCycles([focus(0, 10), focus(70, 75, true), focus(80, 120)], [])).toEqual([
+      { index: 1, startMinute: 0, endMinute: 75 },
+    ]);
+  });
+
+  it('does not attach grace or manual focus to the next numbered pomo', () => {
+    expect(buildSessionClockCycleOverlayWindows({
+      focusWindows: [
+        focus(0, 25, true),
+        { ...focus(25, 60), isPomodoroWork: false },
+        focus(65, 90, true),
+        { ...focus(90, 120), isPomodoroWork: false },
+      ],
+      breakWindows: [], sessionStartMs: atMinute(0), sessionEndMs: atMinute(120),
+    })).toEqual([
+      { index: 1, startMs: atMinute(0), endMs: atMinute(25) },
+      { index: 2, startMs: atMinute(65), endMs: atMinute(90) },
+    ]);
+  });
+
+  it('does not count duplicate completions or completions outside the session', () => {
+    expect(buildCycles([
+      focus(0, 25, true), focus(0, 25, true), focus(30, 55, true),
+    ], [], 40)).toEqual([{ index: 1, startMinute: 0, endMinute: 25 }]);
+  });
+
+  it('numbers completed mini-pomodoros once each using their recorded boundaries', () => {
+    expect(buildCycles([focus(0, 5), focus(5, 15, true, true), focus(18, 33, true, true)], [])).toEqual([
+      { index: 1, startMinute: 0, endMinute: 15 },
+      { index: 2, startMinute: 18, endMinute: 33 },
     ]);
   });
 });

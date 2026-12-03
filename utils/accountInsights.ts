@@ -65,6 +65,7 @@ export interface AccountInsightSession {
   visualEndMs?: number | null;
   closed: boolean;
   totalDurationMinutes: number;
+  focusMinutes?: number;
 }
 
 export interface AccountDailyTrendPoint {
@@ -383,6 +384,7 @@ const getArchivedInsightSession = (
     visualEndMs: Math.max(startMs + MS_PER_MINUTE, visualEndMs),
     closed: true,
     totalDurationMinutes,
+    focusMinutes: totals.workMinutes,
   };
 };
 
