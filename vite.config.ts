@@ -67,5 +67,6 @@ const localNetlifyFunctionsPlugin = () => ({
 
 // https://vitejs.dev/config/
 export default defineConfig({
+  define: { __DORO_BUILD_ID__: JSON.stringify(process.env.COMMIT_REF || 'local') },
   plugins: [localNetlifyFunctionsPlugin(), react()],
 });

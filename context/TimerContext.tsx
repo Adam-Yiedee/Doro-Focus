@@ -111,6 +111,7 @@ import {
   getCompletionReasonForSettings,
 } from '../utils/pomodoroAccounting';
 import { getStableLocalUpdatedAtForAccountRefresh, selectLocalPayloadForAccountSync, shouldApplyAccountSyncSnapshot } from '../utils/accountSync';
+import { attachTimerActivityTiming, mergeTimerDiagnostics, normalizeTimerDiagnostics, preserveTimerLogTiming, type TimerDiagnosticEvent } from '../utils/timerDiagnostics.js';
 import { calculateLifetimeStatsFromData, EMPTY_LIFETIME_STATS } from '../utils/lifetimeStats';
 import { mergeOrderedEntitiesById, mergeTaskLists } from '../utils/stateMerge';
 import { pickTimerSpectatorSettings } from '../utils/timerShare';
@@ -857,6 +858,7 @@ interface TimerPersistencePayload {
   pastSessions?: SessionRecord[];
   categories?: Category[];
   logs?: LogEntry[];
+  timerDiagnostics?: TimerDiagnosticEvent[];
   pomodoroCount?: number;
   workTime?: number;
   breakTime?: number;
@@ -1264,6 +1266,8 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const clientReadyForBroadcastRef = useRef(true);
   const currentGroupStateRef = useRef<any>(null);
   const logsRef = useRef<LogEntry[]>([]);
+  const timerDiagnosticsCacheRef = useRef(new Map<string, TimerDiagnosticEvent[]>());
+  const timerDiagnosticSequenceRef = useRef(0);
   const sessionTaskBaselineRef = useRef<{ sessionStartTime: string; checkedTaskIds: Set<number> } | null>(null);
   const taskCompletionWatcherRef = useRef<{ sessionStartTime: string | null; checkedTaskIds: Set<number> }>({
     sessionStartTime: null,
@@ -1374,6 +1378,55 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return user ? getUserKey(user.username) : getGuestKey();
   }, [user]);
 
+  const readTimerDiagnosticHistory = useCallback((key: string) => {
+    const cached = timerDiagnosticsCacheRef.current.get(key);
+    if (cached) return cached;
+    let history: TimerDiagnosticEvent[] = [];
+    try {
+      history = normalizeTimerDiagnostics(JSON.parse(localStorage.getItem(`${key}:timer-diagnostics`) || '[]'));
+    } catch { /* Diagnostics must never block the timer. */ }
+    timerDiagnosticsCacheRef.current.set(key, history);
+    return history;
+  }, []);
+
+  const mergeTimerDiagnosticHistory = useCallback((key: string, incoming: unknown) => {
+    let stored: unknown = [];
+    try { stored = JSON.parse(localStorage.getItem(`${key}:timer-diagnostics`) || '[]'); } catch {}
+    const history = mergeTimerDiagnostics(readTimerDiagnosticHistory(key), stored, incoming);
+    timerDiagnosticsCacheRef.current.set(key, history);
+    try {
+      localStorage.setItem(`${key}:timer-diagnostics`, JSON.stringify(history));
+    } catch { /* Keep the in-memory history available for the next account save. */ }
+    return history;
+  }, [readTimerDiagnosticHistory]);
+
+  const recordTimerDiagnostic = useCallback((
+    kind: TimerDiagnosticEvent['kind'],
+    details: Partial<Omit<TimerDiagnosticEvent, 'version' | 'id' | 'kind' | 'atMs'>> = {},
+    storageKey?: string,
+  ): TimerDiagnosticEvent => {
+    const atMs = Date.now();
+    const event: TimerDiagnosticEvent = {
+      version: 1,
+      id: `${tabIdRef.current}:${atMs.toString(36)}:${++timerDiagnosticSequenceRef.current}`,
+      kind, atMs,
+      buildId: __DORO_BUILD_ID__,
+      monotonicMs: typeof performance !== 'undefined' ? performance.now() : null,
+      sessionStartMs: sessionStartTime ? Date.parse(sessionStartTime) : null,
+      timerPreset: settings.timerPreset,
+      workDurationSeconds: settings.workDuration,
+      pomodoroCount,
+      lockedTimerMode,
+      graceContext,
+      runtime: { ...runtimeRef.current },
+      ...details,
+    };
+    mergeTimerDiagnosticHistory(storageKey || getActiveStorageKey(), [event]);
+    return event;
+  }, [getActiveStorageKey, mergeTimerDiagnosticHistory, pomodoroCount, sessionStartTime, settings.timerPreset, settings.workDuration, lockedTimerMode, graceContext]);
+  const recordTimerDiagnosticRef = useRef(recordTimerDiagnostic);
+  recordTimerDiagnosticRef.current = recordTimerDiagnostic;
+
   const persistRuntimeSnapshot = useCallback((
     snapshot: TimerRuntimeSnapshot,
     overrideKey?: string,
@@ -1395,6 +1448,7 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         ...existing,
         schemaVersion: DATA_SCHEMA_VERSION,
         runtime: snapshot,
+        timerDiagnostics: readTimerDiagnosticHistory(key),
         pomodoroCount: typeof timerState?.pomodoroCount === 'number' ? timerState.pomodoroCount : pomodoroCount,
         workTime: typeof timerState?.workTime === 'number' ? timerState.workTime : workTime,
         breakTime: typeof timerState?.breakTime === 'number' ? timerState.breakTime : breakTime,
@@ -1421,10 +1475,12 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       };
       localStorage.setItem(key, JSON.stringify(merged));
     } catch (error) {
+      recordTimerDiagnosticRef.current('error', { errorCode: 'local-save-failed' });
       console.error('Failed to persist runtime snapshot', error);
     }
   }, [
     getActiveStorageKey,
+    readTimerDiagnosticHistory,
     activeMode,
     breakTime,
     pomodoroCount,
@@ -1489,6 +1545,13 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       graceTotal: phaseGraceTotal,
       activityStartIso: overrides?.activityStartIso ?? (currentActivityStartRef.current ? currentActivityStartRef.current.toISOString() : null),
     });
+    recordTimerDiagnosticRef.current('phase', {
+      nextRuntime: snapshot,
+      sessionStartMs: overrides?.sessionStartTime ? Date.parse(overrides.sessionStartTime) : (sessionStartTime ? Date.parse(sessionStartTime) : null),
+      pomodoroCount: overrides?.pomodoroCount ?? pomodoroCount,
+      lockedTimerMode: overrides?.lockedTimerMode !== undefined ? overrides.lockedTimerMode : lockedTimerMode,
+      graceContext: overrides?.graceContext !== undefined ? overrides.graceContext : graceContext,
+    });
     runtimeRef.current = snapshot;
     lastRuntimeAppliedRef.current = snapshot.updatedAtMs;
     const phaseTimerState: PersistedRuntimeTimerState = {
@@ -1537,6 +1600,7 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (saved) {
         try {
             const parsed: TimerPersistencePayload = JSON.parse(saved);
+            mergeTimerDiagnosticHistory(key, parsed.timerDiagnostics);
             accountRevisionRef.current = getPayloadRevision(parsed);
             const rawParsedTasks = parsed.tasks || [];
             lastTaskIdSeed = Math.max(lastTaskIdSeed, getMaxTaskId(rawParsedTasks));
@@ -1696,8 +1760,17 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                 lastRuntimeAppliedRef.current = runtimeRef.current.updatedAtMs;
                 pendingRuntimeMigrationRef.current = true;
              }
+            recordTimerDiagnosticRef.current('restore', {
+              runtime: isRuntimeSnapshot(parsed.runtime) ? parsed.runtime : runtimeRef.current,
+              nextRuntime: runtimeRef.current,
+              timerPreset: nextSettings.timerPreset,
+              workDurationSeconds: nextSettings.workDuration,
+              pomodoroCount: parsed.pomodoroCount || 0,
+              sessionStartMs: parsed.sessionStartTime ? Date.parse(parsed.sessionStartTime) : null,
+            }, key);
          } catch (e) {
             accountRevisionRef.current = 0;
+            recordTimerDiagnosticRef.current('error', { errorCode: 'invalid-persisted-state' }, key);
             console.error("Failed to load", e);
          }
        } else {
@@ -1754,7 +1827,7 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
       pendingPostLoadReconcileRef.current = true;
       setTimeout(() => { skipSaveRef.current = false; }, 100);
-  }, []);
+  }, [mergeTimerDiagnosticHistory]);
 
   const applyAccountSnapshot = useCallback((accountUsername: string, payload: TimerPersistencePayload) => {
       isApplyingCloudSnapshotRef.current = true;
@@ -1819,6 +1892,7 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       pastSessions,
       categories,
       logs,
+      timerDiagnostics: readTimerDiagnosticHistory(effectiveUser ? getUserKey(effectiveUser.username) : getGuestKey()),
       pomodoroCount,
       workTime,
       breakTime,
@@ -1859,6 +1933,7 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     lockedTimerMode,
     lockedTimerStartedAtMs,
     logs,
+    readTimerDiagnosticHistory,
     pastSessions,
     pomodoroCount,
     scheduleBreaks,
@@ -2102,7 +2177,7 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const key = `${entry.type}:${entry.start}:${entry.end}:${entry.duration}`;
       logMap.set(key, entry);
     });
-    localLogs.forEach((entry) => {
+    preserveTimerLogTiming(localLogs, remoteLogs).forEach((entry) => {
       const key = `${entry.type}:${entry.start}:${entry.end}:${entry.duration}`;
       logMap.set(key, entry);
     });
@@ -2127,6 +2202,7 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       tasks: normalizeTaskState(mergedTasks),
       categories: mergeOrderedEntitiesById<Category>(remoteData.categories, guestData.categories, 'local'),
       logs: mergeLogs(remoteData.logs, guestData.logs),
+      timerDiagnostics: mergeTimerDiagnostics(remoteData.timerDiagnostics, guestData.timerDiagnostics),
       pastSessions: mergeSessions(remoteData.pastSessions, guestData.pastSessions),
       scheduleBreaks: mergeOrderedEntitiesById<ScheduleBreak>(remoteData.scheduleBreaks, guestData.scheduleBreaks, 'local'),
       userName: normalizeStoredUserName(guestData.userName, normalizeStoredUserName(remoteData.userName)),
@@ -2163,6 +2239,7 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       tasks: normalizeTaskState(mergedTasks),
       categories: mergeOrderedEntitiesById<Category>(remoteData.categories, localData.categories, prefer, { membership: 'preferred' }),
       logs: mergeLogs(remoteData.logs, localData.logs),
+      timerDiagnostics: mergeTimerDiagnostics(remoteData.timerDiagnostics, localData.timerDiagnostics),
       pastSessions: mergeSessions(remoteData.pastSessions, localData.pastSessions),
       runtime: isRuntimeSnapshot(timerWinner.runtime) ? timerWinner.runtime : dataWinner.runtime,
       pomodoroCount: typeof timerWinner.pomodoroCount === 'number' ? timerWinner.pomodoroCount : 0,
@@ -2290,6 +2367,7 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       pastSessions: safeSessions,
       categories: safeCategories,
       logs: safeLogs,
+      timerDiagnostics: normalizeTimerDiagnostics(source.timerDiagnostics),
       pomodoroCount: typeof source.pomodoroCount === 'number' ? source.pomodoroCount : 0,
       workTime: safeWorkTime,
       breakTime: safeBreakTime,
@@ -2444,6 +2522,7 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           }
           setAccountSyncState('error');
           setAccountSyncError(error instanceof Error ? error.message : 'Cloud sync failed.');
+          recordTimerDiagnosticRef.current('error', { errorCode: 'account-sync-failed' });
           return false;
       } finally {
           isCloudSyncInFlightRef.current = false;
@@ -2611,6 +2690,7 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           }
           setAccountSyncState('error');
           setAccountSyncError(error instanceof Error ? error.message : 'Failed to refresh from cloud.');
+          recordTimerDiagnosticRef.current('error', { errorCode: 'account-sync-failed' });
           return false;
       } finally {
           isCloudSyncInFlightRef.current = false;
@@ -2848,6 +2928,30 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       accountTimerSyncNonce,
       syncAccountNow,
   ]);
+
+  // Capture progress between transitions and before backgrounding. No per-tick
+  // journal writes, and this history is never broadcast to group spectators.
+  useEffect(() => {
+    if (!timerStarted && !allPauseActive && !graceOpen) return;
+    const checkpoint = () => {
+      recordTimerDiagnosticRef.current('checkpoint');
+      bumpAccountTimerSyncNonce();
+    };
+    const interval = window.setInterval(checkpoint, 5 * 60_000);
+    window.addEventListener('pagehide', checkpoint);
+    window.addEventListener('online', checkpoint);
+    document.addEventListener('visibilitychange', checkpoint);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener('pagehide', checkpoint);
+      window.removeEventListener('online', checkpoint);
+      document.removeEventListener('visibilitychange', checkpoint);
+    };
+  }, [timerStarted, allPauseActive, graceOpen, getActiveStorageKey]);
+
+  useEffect(() => {
+    recordTimerDiagnosticRef.current('settings');
+  }, [settings.timerPreset, settings.workDuration, settings.shortBreakDuration, settings.longBreakDuration, settings.longBreakInterval]);
 
   // Save Effect
   useEffect(() => {
@@ -3490,6 +3594,7 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                 rawGraceContext: remote.graceContext,
                 fallbackMode: runtimeMode,
               });
+              recordTimerDiagnosticRef.current('external-sync', { nextRuntime: remoteRuntime! });
               runtimeRef.current = remoteRuntime!;
               lastRuntimeAppliedRef.current = remoteRuntime!.updatedAtMs;
               currentActivityStartRef.current = remoteRuntime!.activityStartIso ? new Date(remoteRuntime!.activityStartIso) : null;
@@ -4302,13 +4407,24 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     ? activeContext.categoryId
     : null;
 
-  const prependLogEntry = useCallback((entry: LogEntry) => {
+  const withTimerActivityTiming = useCallback((entry: LogEntry): LogEntry => {
+    if (entry.source === 'manual' || entry.type === 'task-complete' || entry.timing) return entry;
+    const event = recordTimerDiagnosticRef.current('activity', {
+      activity: {
+        type: entry.type, startMs: Date.parse(entry.start), endMs: Date.parse(entry.end), durationSeconds: entry.duration,
+      },
+    });
+    return attachTimerActivityTiming(entry, event);
+  }, []);
+
+  const prependLogEntry = useCallback((rawEntry: LogEntry) => {
+    const entry = withTimerActivityTiming(rawEntry);
     setLogs(prev => {
       const nextLogs = [entry, ...prev];
       logsRef.current = nextLogs;
       return nextLogs;
     });
-  }, []);
+  }, [withTimerActivityTiming]);
 
   const logActivity = useCallback((type: LogEntry['type'], start: Date, duration: number, reason: string = '', taskOverride?: Task, endOverride?: Date) => {
     const selectedTask = taskOverride || findSelectedTask(tasks);
@@ -4964,6 +5080,7 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
     }
 
+    if (sessionEndEntry) sessionEndEntry = withTimerActivityTiming(sessionEndEntry);
     const baseLogs = logsRef.current;
     const logsIncludingSessionEnd = sessionEndEntry
       ? [sessionEndEntry, ...baseLogs]
@@ -5243,6 +5360,7 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (runtime.updatedAtMs <= lastRuntimeAppliedRef.current) return;
 
     isCrossTabApplyingRef.current = true;
+    recordTimerDiagnosticRef.current('external-sync', { nextRuntime: runtime });
     runtimeRef.current = runtime;
     lastRuntimeAppliedRef.current = runtime.updatedAtMs;
 
@@ -5366,9 +5484,16 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   useEffect(() => {
     const key = getActiveStorageKey();
     const onStorageSync = (event: StorageEvent) => {
+      if (event.key === `${key}:timer-diagnostics` && event.newValue) {
+        try {
+          timerDiagnosticsCacheRef.current.set(key, mergeTimerDiagnostics(readTimerDiagnosticHistory(key), JSON.parse(event.newValue)));
+        } catch {}
+        return;
+      }
       if (event.key !== key || !event.newValue) return;
       try {
         const parsed: TimerPersistencePayload = JSON.parse(event.newValue);
+        timerDiagnosticsCacheRef.current.set(key, mergeTimerDiagnostics(readTimerDiagnosticHistory(key), parsed.timerDiagnostics));
         if (!isRuntimeSnapshot(parsed.runtime)) return;
         applyExternalTimerState(parsed, parsed.runtime);
         const payloadUpdatedAtMs = getPayloadUpdatedAtMs(parsed);
@@ -5390,7 +5515,7 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
     window.addEventListener('storage', onStorageSync);
     return () => window.removeEventListener('storage', onStorageSync);
-  }, [getActiveStorageKey, applyExternalTimerState]);
+  }, [getActiveStorageKey, applyExternalTimerState, readTimerDiagnosticHistory]);
 
   const ensureSessionStarted = useCallback((startDate: Date = new Date()) => {
     if (!sessionStartTime) {
@@ -5935,6 +6060,7 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (blockGuestTimerControl()) return;
     if (isResolvingGraceRef.current) return;
     isResolvingGraceRef.current = true;
+    recordTimerDiagnosticRef.current('grace-choice', { graceChoice: options?.logGraceAs });
 
     if (graceOpen && options?.logGraceAs) {
         const resolveNowMs = Date.now();
@@ -6101,7 +6227,7 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       startMs: number,
       endMs: number,
       durationSeconds: number,
-    ): LogEntry => ({
+    ): LogEntry => withTimerActivityTiming({
       type,
       start: new Date(startMs).toISOString(),
       end: new Date(endMs).toISOString(),
@@ -6119,7 +6245,7 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const durationSeconds = getAllPauseDurationAt(effectiveEndMs);
       if (!Number.isFinite(durationSeconds) || durationSeconds <= 0.5) return null;
 
-      return {
+      return withTimerActivityTiming({
         type: 'allpause',
         start: new Date(allPauseStartTime).toISOString(),
         end: effectiveEndIso,
@@ -6130,7 +6256,7 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         color: activeColor,
         categoryId: pendingActiveCategoryId ?? null,
         ...pendingActiveCategorySnapshot,
-      };
+      });
     };
 
     const runtimeAtEnd = deriveRuntimeValues(runtimeRef.current, effectiveEndMs);

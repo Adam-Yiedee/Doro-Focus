@@ -1,5 +1,6 @@
 import { getStore } from '@netlify/blobs';
 import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import { normalizeTimerDiagnostics } from '../../../utils/timerDiagnostics.js';
 
 const USERS_STORE_NAME = 'doro_accounts_users_v1';
 const DATA_STORE_NAME = 'doro_accounts_data_v1';
@@ -155,9 +156,7 @@ const DEFAULT_SETTINGS = {
   themeMode: 'dark',
 };
 
-const MINI_POMODORO_COMPLETE_REASON = 'mini-pomodoro complete';
 const ACCOUNT_STATS_POMODORO_SECONDS = 25 * 60;
-const MINI_POMODORO_SECONDS = 15 * 60;
 
 const defaultLifetimeStats = () => ({
   totalFocusHours: 0,
@@ -265,10 +264,6 @@ const getPositiveDurationSeconds = (entry) => {
 
 const getAccountStatsFocusSeconds = (entry) => {
   if (!isProductiveFocusLog(entry)) return 0;
-  const reason = cleanString(entry.reason).trim().toLowerCase();
-  if (entry.source !== 'manual' && reason === MINI_POMODORO_COMPLETE_REASON) {
-    return MINI_POMODORO_SECONDS;
-  }
   return getPositiveDurationSeconds(entry);
 };
 
@@ -723,6 +718,7 @@ export const sanitizeAccountPayload = (payload, publicUser, options = {}) => {
     pastSessions: safeSessions,
     categories: safeCategories,
     logs: safeLogs,
+    timerDiagnostics: normalizeTimerDiagnostics(source.timerDiagnostics),
     pomodoroCount: clampNumber(source.pomodoroCount, 0),
     workTime: clampNumber(source.workTime, DEFAULT_SETTINGS.workDuration),
     breakTime: clampNumber(source.breakTime, 0),
@@ -744,6 +740,21 @@ export const sanitizeAccountPayload = (payload, publicUser, options = {}) => {
     updatedAt: safeUpdatedAt,
   };
 
+  // Trim diagnostic history before allowing it to crowd out actual account data.
+  let baseSize = JSON.stringify({ ...sanitized, timerDiagnostics: [] }).length;
+  if (baseSize > MAX_ACCOUNT_BYTES) {
+    sanitized.logs = [...sanitized.logs];
+    const oldestTimingIndexes = sanitized.logs.map((entry, index) => entry?.timing ? index : -1)
+      .filter(index => index >= 0)
+      .sort((a, b) => (Date.parse(sanitized.logs[a].start) || 0) - (Date.parse(sanitized.logs[b].start) || 0));
+    for (const index of oldestTimingIndexes) {
+      if (baseSize <= MAX_ACCOUNT_BYTES) break;
+      const { timing, ...activity } = sanitized.logs[index];
+      baseSize -= JSON.stringify(sanitized.logs[index]).length - JSON.stringify(activity).length;
+      sanitized.logs[index] = activity;
+    }
+  }
+  sanitized.timerDiagnostics = normalizeTimerDiagnostics(sanitized.timerDiagnostics, MAX_ACCOUNT_BYTES - baseSize);
   const serialized = JSON.stringify(sanitized);
   if (serialized.length > MAX_ACCOUNT_BYTES) {
     throw new Error(`Account payload is too large (${serialized.length} bytes).`);

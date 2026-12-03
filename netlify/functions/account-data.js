@@ -11,6 +11,7 @@ import {
   saveAccountData,
   persistUser,
 } from './_lib/account-store.js';
+import { mergeTimerDiagnostics, preserveTimerLogTiming } from '../../utils/timerDiagnostics.js';
 
 const isSameJson = (left, right) => JSON.stringify(left) === JSON.stringify(right);
 
@@ -77,7 +78,11 @@ export default async (request) => {
 
   let sanitizedData;
   try {
-    sanitizedData = sanitizeAccountPayload(body.accountData, publicUser, {
+    sanitizedData = sanitizeAccountPayload({
+      ...body.accountData,
+      logs: preserveTimerLogTiming(body.accountData.logs, currentAccount.logs),
+      timerDiagnostics: mergeTimerDiagnostics(currentAccount.timerDiagnostics, body.accountData.timerDiagnostics),
+    }, publicUser, {
       revision: currentRevision + 1,
     });
   } catch (error) {

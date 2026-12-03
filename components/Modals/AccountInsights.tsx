@@ -69,7 +69,6 @@ type SessionClockSession = {
   cycleOverlays: SessionClockCycle[];
   pomoDisplayValue: string;
   pomoDisplayUnit: string;
-  completedPomoCount: number | null;
   primaryColor: string;
 };
 type DailyCategoryBucket = {
@@ -568,7 +567,7 @@ const AccountInsights: React.FC<AccountInsightsProps> = ({
         ? totalPomoEquivalent
         : (session.focusMinutes || 0) / (ACCOUNT_STATS_POMODORO_SECONDS / 60);
       const pomoDisplayValue = formatPomodoroCount(pomoDisplayNumber);
-      const pomoDisplayUnit = 'pomos of focus';
+      const pomoDisplayUnit = pomoDisplayNumber === 1 ? 'pomo' : 'pomos';
       const cycleOverlays: SessionClockCycle[] = buildSessionClockCycleOverlayWindows({
         focusWindows: sessionFocusWindows,
         breakWindows: sessionBreakWindows,
@@ -599,7 +598,6 @@ const AccountInsights: React.FC<AccountInsightsProps> = ({
         cycleOverlays,
         pomoDisplayValue,
         pomoDisplayUnit,
-        completedPomoCount: sessionFocusWindows.length > 0 ? cycleOverlays.length : null,
         primaryColor,
       });
       sessionsByDay.set(dateKey, existing);
@@ -998,7 +996,7 @@ const AccountInsights: React.FC<AccountInsightsProps> = ({
     ? {
         timeRange: formatSessionRange(selectedSessionEntry.session.startMs, selectedSessionEntry.session.endMs),
         totalTime: `${formatMinutesPrecise(selectedSessionEntry.session.durationMinutes)} total`,
-        pomos: `${selectedSessionEntry.session.pomoDisplayValue} ${selectedSessionEntry.session.pomoDisplayUnit}${selectedSessionEntry.session.completedPomoCount === null ? '' : ` · ${selectedSessionEntry.session.completedPomoCount} completed`}`,
+        pomos: `${selectedSessionEntry.session.pomoDisplayValue} ${selectedSessionEntry.session.pomoDisplayUnit}`,
       }
     : null;
   const bestWeekdayLabel = insights.mostProductiveWeekdays.weekdays.length > 0
@@ -1345,7 +1343,7 @@ const AccountInsights: React.FC<AccountInsightsProps> = ({
           transform: active ? 'translateY(-1px) scaleY(1.04)' : 'translateY(0) scaleY(1)',
           opacity: active ? 1 : 0.9,
         }}
-        aria-label={`${formatDateKeyStamp(lane.dateKey)} ${formatSessionRange(session.startMs, session.endMs)} ${formatMinutesPrecise(session.durationMinutes)} total session time ${session.pomoDisplayValue} ${session.pomoDisplayUnit}${session.completedPomoCount === null ? '' : `, ${session.completedPomoCount} completed`}`}
+        aria-label={`${formatDateKeyStamp(lane.dateKey)} ${formatSessionRange(session.startMs, session.endMs)} ${formatMinutesPrecise(session.durationMinutes)} total session time ${session.pomoDisplayValue} ${session.pomoDisplayUnit}`}
       >
         <span
           aria-hidden="true"

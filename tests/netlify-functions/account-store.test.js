@@ -42,6 +42,7 @@ const {
   getUserByUsername,
   requireSession,
   saveAccountData,
+  sanitizeAccountPayload,
 } = await import('../../netlify/functions/_lib/account-store.js');
 
 describe('account store blob compatibility', () => {
@@ -65,6 +66,31 @@ describe('account store blob compatibility', () => {
     });
     expect(accountData.isIdle).toBe(true);
     expect(accountData.sessionStartTime).toBeNull();
+  });
+
+  it('trims diagnostic evidence before it can prevent an otherwise valid account save', () => {
+    const atMs = Date.parse('2026-12-03T09:00:00Z');
+    const runtime = {
+      version: 2, sourceTabId: 'tab', phase: 'running-work', updatedAtMs: atMs,
+      phaseStartedAtMs: atMs, phaseStartWorkTime: 1500, phaseStartBreakTime: 0,
+      phaseStartAllPauseTime: 0, phaseStartGraceTotal: 0, activityStartIso: new Date(atMs).toISOString(),
+    };
+    const source = {
+      tasks: [{ id: 1, name: 'x'.repeat(1_950_000) }],
+      logs: [{ type: 'work', start: runtime.activityStartIso, end: new Date(atMs + 60000).toISOString(),
+        duration: 60, timing: { diagnosticId: 'x'.repeat(80_000) } }],
+      timerDiagnostics: Array.from({ length: 1000 }, (_, index) => ({
+        version: 1, id: `tab:${index}`, kind: 'checkpoint', atMs: atMs + index,
+        timerPreset: 'classic', workDurationSeconds: 1500, pomodoroCount: 0, runtime,
+      })),
+    };
+    const result = sanitizeAccountPayload(source, { username: 'audit', joinedAt: runtime.activityStartIso });
+    expect(JSON.stringify(result).length).toBeLessThanOrEqual(2_000_000);
+    expect(result.logs[0]).toMatchObject({ type: 'work', duration: 60 });
+    expect(result.logs[0].timing).toBeUndefined();
+    expect(source.logs[0].timing).toBeDefined();
+    expect(result.user.lifetimeStats.totalFocusHours).toBeCloseTo(1 / 60, 8);
+    expect(result.timerDiagnostics.length).toBeLessThan(source.timerDiagnostics.length);
   });
 
   it('creates and reloads a user when the store only supports get(type: json)', async () => {
@@ -362,7 +388,7 @@ describe('account store blob compatibility', () => {
     });
   });
 
-  it('uses canonical mini-pomo focus minutes when server logs saved short durations', () => {
+  it('uses recorded mini-pomo segment durations on the server', () => {
     const logs = Array.from({ length: 4 }, (_, index) => {
       const startMs = Date.parse('2026-03-12T09:00:00.000Z') + (index * 15 * 60_000);
       return {
@@ -380,8 +406,8 @@ describe('account store blob compatibility', () => {
     const stats = calculateLifetimeStatsFromAccountData([], logs, []);
 
     expect(stats).toMatchObject({
-      totalFocusHours: 1,
-      totalPomos: 2.4,
+      totalFocusHours: 55.5 / 60,
+      totalPomos: 55.5 / 25,
       activeDays: 1,
     });
   });

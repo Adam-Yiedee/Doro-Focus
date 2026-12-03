@@ -13,14 +13,16 @@ const log = (start: number, duration: number, reason: string): LogEntry => ({
 afterEach(() => vi.useRealTimers());
 
 describe('AccountInsights session clock display', () => {
-  it('shows mini-pomo focus equivalents separately from actual completed intervals', () => {
+  it('shows one focus-time pomodoro total for mini-pomodoros', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(iso(240)));
     const html = renderToStaticMarkup(<AccountInsights
       logs={Array.from({ length: 12 }, (_, i) => log(i * 18, 15, 'Mini-Pomodoro Complete'))}
       categories={[]} joinedAt={iso(0)} accentColor="#C86D80" isLightTheme={false}
     />);
-    expect(html).toContain('7.2 pomos of focus, 12 completed');
+    expect(html).toContain('7.2 pomos');
+    expect(html).not.toContain('12 completed');
+    expect(html).not.toContain('pomos of focus');
   });
 
   it('keeps long working grace in focus totals without numbering extra pomodoros', () => {
@@ -30,7 +32,8 @@ describe('AccountInsights session clock display', () => {
       log(0, 5, 'Task/Category Switch'), log(5, 10, 'Mini-Pomodoro Complete'),
       log(15, 35, 'Grace Period (Working)'), log(50, 15, 'Mini-Pomodoro Complete'),
     ]} categories={[]} joinedAt={iso(0)} accentColor="#C86D80" isLightTheme={false} />);
-    expect(html).toContain('2.6 pomos of focus, 2 completed');
+    expect(html).toContain('2.6 pomos');
+    expect(html).not.toContain('2 completed');
   });
 
   it('uses archived focus time when individual logs are unavailable', () => {
@@ -41,7 +44,7 @@ describe('AccountInsights session clock display', () => {
         totalWorkMinutes: 150, totalBreakMinutes: 30, pomosCompleted: 6, tasksCompleted: 0,
       },
     }]} categories={[]} joinedAt={iso(0)} accentColor="#C86D80" isLightTheme={false} />);
-    expect(html).toContain('6 pomos of focus');
+    expect(html).toContain('6 pomos');
     expect(html).not.toContain('0 completed');
   });
 });

@@ -56,6 +56,56 @@ describe('account-data function', () => {
     stores.clear();
   });
 
+  it('round-trips internal timing evidence and preserves it across older-client saves', async () => {
+    const user = await createUser('AuditUser', 'password123');
+    const token = await createSession(user);
+    const initial = buildDefaultAccountData(user);
+    await saveAccountData(user.id, initial);
+    const startMs = Date.parse('2026-12-03T09:00:00Z');
+    const timing = {
+      version: 1, diagnosticId: 'tab:1', recordedAtMs: startMs + 1500000,
+      phaseStartedAtMs: startMs, phaseStartRemainingSeconds: 1500,
+      expectedEndMs: startMs + 1500000, workDurationSeconds: 1500, timerPreset: 'classic',
+    };
+    const log = {
+      type: 'work', start: new Date(startMs).toISOString(), end: new Date(startMs + 1500000).toISOString(),
+      duration: 1500, reason: 'Pomodoro Complete', timing,
+    };
+    const diagnostic = {
+      version: 1, id: 'tab:1', kind: 'activity', atMs: startMs + 1500000, buildId: 'test-build',
+      monotonicMs: 1500000, sessionStartMs: startMs, timerPreset: 'classic', workDurationSeconds: 1500,
+      pomodoroCount: 1,
+      runtime: {
+        version: 2, sourceTabId: 'tab', phase: 'running-work', updatedAtMs: startMs,
+        phaseStartedAtMs: startMs, phaseStartWorkTime: 1500, phaseStartBreakTime: 0,
+        phaseStartAllPauseTime: 0, phaseStartGraceTotal: 0, activityStartIso: log.start,
+      },
+    };
+    const saved = await accountDataHandler(makeAuthedRequest(token, 'PUT', {
+      accountData: { ...initial, logs: [log], timerDiagnostics: [diagnostic] },
+    }));
+    expect(saved.status).toBe(200);
+    const reloaded = await (await accountDataHandler(makeAuthedRequest(token, 'GET'))).json();
+    expect(reloaded.accountData.timerDiagnostics).toMatchObject([diagnostic]);
+    expect(reloaded.accountData.logs[0].timing).toEqual(timing);
+    expect(reloaded.user.lifetimeStats.totalPomos).toBe(1);
+
+    const { timerDiagnostics, ...legacyPayload } = reloaded.accountData;
+    const { timing: ignored, ...legacyLog } = log;
+    const legacySave = await accountDataHandler(makeAuthedRequest(token, 'PUT', {
+      accountData: { ...legacyPayload, logs: [legacyLog] },
+    }));
+    expect(legacySave.status).toBe(200);
+    const legacyResult = await legacySave.json();
+    expect(legacyResult.accountData.timerDiagnostics).toMatchObject([diagnostic]);
+    expect(legacyResult.accountData.logs[0].timing).toEqual(timing);
+    const removed = await accountDataHandler(makeAuthedRequest(token, 'PUT', {
+      accountData: { ...legacyResult.accountData, logs: [] },
+    }));
+    expect(removed.status).toBe(200);
+    expect((await removed.json()).accountData.logs).toEqual([]);
+  });
+
   it('recomputes stats server-side and increments revisions on save', async () => {
     const user = await createUser('Alice', 'password123');
     const publicUser = {

@@ -40,6 +40,17 @@ export interface LogEntry {
   categoryName?: string;
   categoryColor?: string;
   categoryIcon?: string;
+  // Raw timing evidence; excluded from the normal activity display and stats.
+  timing?: {
+    version: 1;
+    diagnosticId: string;
+    recordedAtMs: number;
+    phaseStartedAtMs: number | null;
+    phaseStartRemainingSeconds: number;
+    expectedEndMs: number | null;
+    workDurationSeconds: number;
+    timerPreset: TimerPreset;
+  };
 }
 
 export type AlarmSound =
