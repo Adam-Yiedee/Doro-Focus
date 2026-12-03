@@ -81,6 +81,7 @@ export type AlarmSound =
 export type FocusSound = 'off' | 'white-soft' | 'white-bright' | 'pink-soft' | 'pink-air' | 'brown-deep' | 'brown-warm' | 'green-calm';
 export type TimerPreset = 'classic' | 'compact' | 'focus' | 'custom';
 export type MiniPomoAutoStartBlock = 1 | 2 | 3 | 4;
+export type PhaseColors = [string, string, string, string];
 
 export interface TimerSettings {
   timerPreset: TimerPreset;
@@ -98,6 +99,8 @@ export interface TimerSettings {
   focusSound: FocusSound;
   focusSoundVolume: number;
   themeMode: 'light' | 'dark';
+  phasesEnabled?: boolean;
+  phaseColors?: PhaseColors;
 }
 
 export interface SessionCategoryStat {

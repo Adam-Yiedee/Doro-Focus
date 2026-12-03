@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { Bug, Check, ChevronDown, Flame, Handshake, Heart, Link as LinkIcon, LogIn, Plus, QrCode, Send, Share2, Swords, Timer as TimerIcon, UserPlus, Users, X } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { useTimer } from '../../context/TimerContext';
+import { normalizePhaseSettings } from '../../utils/phaseSettings.js';
 import { AlarmSound, Category, FocusFriend, FocusFriendAction, FocusFriendRequest, FocusSound, GroupGoalType, GroupGoalUnit, GroupMember, GroupSessionConfig, GroupSyncConfig, LogEntry, SessionRecord, TimerPreset, TimerSettings, User } from '../../types';
 import AccountInsights from './AccountInsights';
 import { CATEGORY_ICON_OPTIONS, CATEGORY_ICONS, getIcon } from '../../utils/icons';
@@ -69,7 +70,7 @@ type SyncKey = keyof GroupSyncConfig;
 type AccountAction = 'sync' | 'refresh' | null;
 type FocusFriendsPage = 'friends' | 'add';
 type FocusFriendEncouragementMenuPlacement = 'down' | 'up';
-type SettingsSectionId = 'alarmSound' | 'focusSound' | 'timerMode' | 'categories' | 'appearance' | 'manualFocus';
+type SettingsSectionId = 'alarmSound' | 'focusSound' | 'timerMode' | 'phases' | 'categories' | 'appearance' | 'manualFocus';
 type SettingsDropdownSectionOptions = {
   className?: string;
   titleClassName?: string;
@@ -303,6 +304,7 @@ const DEFAULT_SETTINGS_SECTION_OPEN_STATE: Record<SettingsSectionId, boolean> = 
   alarmSound: false,
   focusSound: false,
   timerMode: false,
+  phases: false,
   categories: false,
   appearance: false,
   manualFocus: false,
@@ -5699,6 +5701,47 @@ const LogModal: React.FC<LogModalProps> = ({ isOpen, onClose }) => {
           className: 'pt-4 md:pt-5 border-t border-white/[0.08]',
           bodyClassName: 'space-y-5',
           summary: selectedTimerModeLabel,
+        })}
+
+        {renderSettingsDropdownSection('phases', 'Phases', (
+          <div className="space-y-4">
+            <ToggleRow
+              label="Enable Phases"
+              description="A phase is 4 pomodoros or 8 mini-pomodoros."
+              checked={settings.phasesEnabled === true}
+              onToggle={() => updateTimerSettings({ phasesEnabled: settings.phasesEnabled !== true })}
+              tone="quiet"
+              switchTone="neutral"
+            />
+            {settings.phasesEnabled === true && (
+              <>
+                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                  {normalizePhaseSettings(settings).phaseColors.map((color, index) => (
+                    <label key={index} className="settings-option-btn flex min-w-0 flex-col gap-2 rounded-xl border border-white/10 bg-white/5 p-3 text-[10px] font-bold uppercase tracking-[0.12em] text-white/60">
+                      <span>Color {index + 1}</span>
+                      <input
+                        type="color"
+                        aria-label={`Phase color ${index + 1}`}
+                        value={color}
+                        onChange={event => {
+                          const colors = normalizePhaseSettings(settings).phaseColors;
+                          colors[index] = event.target.value;
+                          updateTimerSettings({ phaseColors: colors });
+                        }}
+                        className="h-10 w-full cursor-pointer rounded-lg border border-white/10 bg-transparent p-0.5"
+                      />
+                    </label>
+                  ))}
+                </div>
+                <p className="text-xs leading-relaxed text-white/45">
+                  Colors repeat every four phases. Each session starts at Phase 1. Breaks keep their usual color.
+                </p>
+              </>
+            )}
+          </div>
+        ), {
+          className: 'pt-4 md:pt-5 border-t border-white/[0.08]',
+          summary: settings.phasesEnabled === true ? 'On' : 'Off',
         })}
 
         {renderSettingsDropdownSection('categories', 'Categories', (

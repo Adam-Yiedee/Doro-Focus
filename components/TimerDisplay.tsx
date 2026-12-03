@@ -5,6 +5,7 @@ import { useTimer } from '../context/TimerContext';
 import type { MiniPomoAutoStartBlock, TimerPreset, TimerSettings } from '../types';
 import { getFocusTimerDisplaySeconds } from '../utils/focusTimerDisplay';
 import { DEFAULT_WORK_SURFACE, getMutedSurfaceColor } from '../utils/palette';
+import { getPhaseFocusColor } from '../utils/focusPhases';
 import { TIMER_PRESETS } from '../utils/timerRuntime';
 
 const formatTime = (seconds: number) => {
@@ -197,6 +198,7 @@ interface TimerSquareProps {
   isIdle: boolean;
   isLocked: boolean;
   disableBlur: boolean;
+  focusColor?: string;
   enableLockControls?: boolean;
   allowHoldWhenInactive?: boolean;
   holdHintLabel?: string;
@@ -220,6 +222,7 @@ const TimerSquare: React.FC<TimerSquareProps> = ({
   isIdle,
   isLocked,
   disableBlur,
+  focusColor,
   enableLockControls = true,
   allowHoldWhenInactive = false,
   holdHintLabel,
@@ -406,6 +409,7 @@ const TimerSquare: React.FC<TimerSquareProps> = ({
   const rotateX = -effectiveTilt.y * 1.5;
   const rotateY = effectiveTilt.x * 1.68;
   const timerSquareStyle: React.CSSProperties = {
+    backgroundColor: type === 'work' && focusColor ? getMutedSurfaceColor(focusColor) : undefined,
     boxShadow: getTimerTiltShadow(isActive, isHovered, effectiveTilt),
     transform: `perspective(860px) translate3d(0, ${baseTranslateY}px, ${hoverDepth}px) scale(${baseScale * tiltBoost}) rotateX(${rotateX}deg) rotateY(${rotateY}deg)`,
     transformOrigin: 'center',
@@ -591,6 +595,7 @@ interface FocusTimerSingleDisplayProps {
   timerStarted: boolean;
   focusFlipPauseActive: boolean;
   disableBlur: boolean;
+  focusColor?: string;
   canStartOnClick: boolean;
   onStart: () => void;
   onPauseForFlip: () => void;
@@ -613,6 +618,7 @@ const FocusTimerSingleDisplay: React.FC<FocusTimerSingleDisplayProps> = ({
   timerStarted,
   focusFlipPauseActive,
   disableBlur,
+  focusColor,
   canStartOnClick,
   onStart,
   onPauseForFlip,
@@ -920,11 +926,11 @@ const FocusTimerSingleDisplay: React.FC<FocusTimerSingleDisplayProps> = ({
             finishFlip(flipRunIdRef.current);
           }}
         >
-          <span className="doro-focus-single-face doro-focus-single-front">
+          <span className="doro-focus-single-face doro-focus-single-front" style={{ backgroundColor: activeFace === 'work' && focusColor ? getMutedSurfaceColor(focusColor) : undefined }}>
             <span className="doro-focus-single-sheen" style={sheenStyle} />
             {renderFace(activeFace)}
           </span>
-          <span className="doro-focus-single-face doro-focus-single-back">
+          <span className="doro-focus-single-face doro-focus-single-back" style={{ backgroundColor: alternateFace === 'work' && focusColor ? getMutedSurfaceColor(focusColor) : undefined }}>
             <span className="doro-focus-single-sheen" style={sheenStyle} />
             {renderFace(alternateFace)}
           </span>
@@ -1440,6 +1446,7 @@ const TimerDisplay: React.FC = () => {
     resumeFocusTimerFromFlip,
     activeTask,
     activeColor,
+    focusPhase,
     settings,
     logs,
     sessionStartTime,
@@ -1696,6 +1703,7 @@ const TimerDisplay: React.FC = () => {
     ? 'gap-4'
     : 'gap-6 md:gap-10 lg:gap-24';
   const idlePresetSurfaceColor = getMutedSurfaceColor(activeColor || activeTask?.color, DEFAULT_WORK_SURFACE);
+  const phaseFocusColor = getPhaseFocusColor(focusPhase, Boolean(activeTask), activeColor || activeTask?.color || DEFAULT_WORK_SURFACE);
   const timerModeTransitionClassName = timerModeTransition
     ? `is-${timerModeTransition.phase} ${timerModeTransition.fromFocus ? 'is-from-focus' : 'is-from-dual'} ${timerModeTransition.toFocus ? 'is-to-focus' : 'is-to-dual'}`
     : '';
@@ -3642,6 +3650,7 @@ const TimerDisplay: React.FC = () => {
           {renderedIsFocusTimerPreset ? (
             <div className="doro-focus-single-stage w-full mt-8 md:mt-0">
           <FocusTimerSingleDisplay
+            focusColor={phaseFocusColor}
             workTime={workTime}
             breakTime={breakTime}
             activeMode={activeMode}
@@ -3683,6 +3692,7 @@ const TimerDisplay: React.FC = () => {
         <div className={`flex flex-col md:flex-row items-center justify-center ${timerContainerGapClass} w-full mt-8 md:mt-0 transition-[gap] duration-[900ms] ease-[cubic-bezier(0.22,1,0.36,1)]`}>
           <TimerSquare
               type="work"
+              focusColor={phaseFocusColor}
               time={workTime}
               maxTime={settings.workDuration}
               activeMode={activeMode}

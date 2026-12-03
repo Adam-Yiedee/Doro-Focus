@@ -63,6 +63,8 @@ describe('account store blob compatibility', () => {
       shortBreakDuration: 300,
       longBreakDuration: 900,
       longBreakInterval: 4,
+      phasesEnabled: false,
+      phaseColors: ['#C86D80', '#9A79DA', '#7FAF63', '#D4B14C'],
     });
     expect(accountData.isIdle).toBe(true);
     expect(accountData.sessionStartTime).toBeNull();

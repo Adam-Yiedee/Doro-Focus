@@ -1,6 +1,7 @@
 import { getStore } from '@netlify/blobs';
 import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { normalizeTimerDiagnostics } from '../../../utils/timerDiagnostics.js';
+import { normalizePhaseSettings } from '../../../utils/phaseSettings.js';
 
 const USERS_STORE_NAME = 'doro_accounts_users_v1';
 const DATA_STORE_NAME = 'doro_accounts_data_v1';
@@ -713,6 +714,7 @@ export const sanitizeAccountPayload = (payload, publicUser, options = {}) => {
     settings: {
       ...DEFAULT_SETTINGS,
       ...(source.settings && typeof source.settings === 'object' ? source.settings : {}),
+      ...normalizePhaseSettings(source.settings),
     },
     tasks: safeTasks,
     pastSessions: safeSessions,

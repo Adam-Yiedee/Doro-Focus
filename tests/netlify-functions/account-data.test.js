@@ -56,6 +56,33 @@ describe('account-data function', () => {
     stores.clear();
   });
 
+  it('keeps Phases opt-in and retains chosen colors across account and legacy-client saves', async () => {
+    const user = await createUser('PhaseUser', 'password123');
+    const token = await createSession(user);
+    const initial = buildDefaultAccountData(user);
+    expect(initial.settings.phasesEnabled).toBe(false);
+    await saveAccountData(user.id, initial);
+    const phaseColors = ['#112233', '#445566', '#778899', '#AABBCC'];
+    const save = await accountDataHandler(makeAuthedRequest(token, 'PUT', { accountData: {
+      ...initial, settings: { ...initial.settings, phasesEnabled: true, phaseColors },
+    } }));
+    expect(save.status).toBe(200);
+    const reloaded = await (await accountDataHandler(makeAuthedRequest(token, 'GET'))).json();
+    expect(reloaded.accountData.settings).toMatchObject({ phasesEnabled: true, phaseColors });
+    const { phasesEnabled, phaseColors: ignored, ...legacySettings } = reloaded.accountData.settings;
+    const legacySave = await accountDataHandler(makeAuthedRequest(token, 'PUT', { accountData: {
+      ...reloaded.accountData, settings: legacySettings,
+    } }));
+    expect(legacySave.status).toBe(200);
+    const result = await legacySave.json();
+    expect(result.accountData.settings).toMatchObject({ phasesEnabled: true, phaseColors });
+    const disable = await accountDataHandler(makeAuthedRequest(token, 'PUT', { accountData: {
+      ...result.accountData, settings: { ...result.accountData.settings, phasesEnabled: false },
+    } }));
+    expect(disable.status).toBe(200);
+    expect((await disable.json()).accountData.settings).toMatchObject({ phasesEnabled: false, phaseColors });
+  });
+
   it('round-trips internal timing evidence and preserves it across older-client saves', async () => {
     const user = await createUser('AuditUser', 'password123');
     const token = await createSession(user);

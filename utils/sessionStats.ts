@@ -242,6 +242,16 @@ export const getSessionTaskCompletionIdsFromLogs = (
   return completionIds;
 };
 
+export const getSessionPomodoroCompletionStats = (
+  logs: LogEntry[],
+  sessionStartTime: string | null | undefined,
+  sessionEndTime?: string | null,
+) => getPomodoroCompletionStatsFromLogs(getCompletionLogsInsideSession(
+  getLogsForSession(logs, sessionStartTime, sessionEndTime),
+  getSessionStartMs(sessionStartTime),
+  getSessionEndMs(sessionEndTime),
+));
+
 const getCategoryKey = (
   entry: Pick<LogEntry, 'categoryId'>,
   resolvedName: string,

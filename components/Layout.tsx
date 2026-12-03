@@ -21,6 +21,7 @@ import {
 import { DORO_DEVELOPER_PREVIEW_EVENT, type DeveloperPreviewEventDetail } from '../utils/developerPreview';
 import { DORO_DELAYED_START_SESSION_STARTED_EVENT } from '../utils/delayedStartEvents';
 import { DEFAULT_BREAK_SURFACE, DEFAULT_WORK_SURFACE, getMutedSurfaceColor } from '../utils/palette';
+import { getPhaseBackgroundSurface } from '../utils/focusPhases';
 import { getDailyWelcomeMessage } from '../utils/dailyWelcomeMessages';
 import {
   playCelebrationTrumpet,
@@ -615,6 +616,7 @@ const Layout: React.FC = () => {
   const {
     activeMode,
     activeColor,
+    focusPhase,
     settings,
     tasks,
     user,
@@ -1830,9 +1832,7 @@ const Layout: React.FC = () => {
 
   const isLightTheme = settings.themeMode !== 'dark';
   const effectiveActiveColor = taskCreationPreviewColor || activeColor;
-  const surfaceColor = activeMode === 'break'
-    ? getMutedSurfaceColor(DEFAULT_BREAK_SURFACE, DEFAULT_BREAK_SURFACE)
-    : getMutedSurfaceColor(effectiveActiveColor, DEFAULT_WORK_SURFACE);
+  const surfaceColor = getPhaseBackgroundSurface(activeMode, effectiveActiveColor, focusPhase);
 
   useEffect(() => {
     document.documentElement.style.backgroundColor = surfaceColor;

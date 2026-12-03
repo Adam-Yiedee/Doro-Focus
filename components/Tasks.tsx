@@ -716,6 +716,7 @@ const Tasks: React.FC<TasksProps> = ({ onPreviewSurfaceColorChange }) => {
     addTask,
     moveTask,
     pomodoroCount,
+    focusPhase,
     workTime,
     breakTime,
     activeMode,
@@ -2295,7 +2296,7 @@ const Tasks: React.FC<TasksProps> = ({ onPreviewSurfaceColorChange }) => {
         
         {/* Permanent Pomo Counter Footer */}
         <div className={`
-            pt-3 pb-1 border-t border-white/5 grid grid-cols-3 items-center
+            pt-3 pb-1 border-t border-white/5 grid grid-cols-3 ${focusPhase ? 'items-end' : 'items-center'}
             text-center uppercase font-bold text-white/45
             transition-opacity duration-250 ${blurClass}
             ${isCompactTimer
@@ -2316,9 +2317,17 @@ const Tasks: React.FC<TasksProps> = ({ onPreviewSurfaceColorChange }) => {
                     </>
                 )}
             </div>
-            <div className={`min-w-0 items-center justify-center ${isCompactTimer ? 'flex flex-col gap-0.5 leading-tight' : 'flex gap-1'}`}>
-                <span className="truncate">time finished</span>
-                <span className="leading-none font-mono font-bold text-white/80">{predictedFinishTime}</span>
+            <div className="min-w-0 flex flex-col items-center justify-center gap-1">
+                {focusPhase && (
+                  <div className="flex items-center justify-center gap-1" role="status" aria-label={`Phase ${focusPhase.number}`}>
+                    <span>phase</span>
+                    <span className="leading-none font-mono font-bold text-white/80">{focusPhase.number}</span>
+                  </div>
+                )}
+                <div className={`min-w-0 items-center justify-center ${isCompactTimer ? 'flex flex-col gap-0.5 leading-tight' : 'flex gap-1'}`}>
+                    <span className="truncate">time finished</span>
+                    <span className="leading-none font-mono font-bold text-white/80">{predictedFinishTime}</span>
+                </div>
             </div>
             <div className={`min-w-0 items-center justify-center ${isCompactTimer ? 'flex flex-col gap-0.5 leading-tight' : 'flex gap-1'}`}>
                 <span className="truncate">total {pomoUnitLabel}</span>

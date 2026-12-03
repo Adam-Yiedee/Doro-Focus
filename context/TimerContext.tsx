@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState, useCallback, useReducer, useRef } from 'react';
+import React, { createContext, useContext, useEffect, useState, useCallback, useReducer, useRef, useMemo } from 'react';
 import {
   TimerMode,
   Task,
@@ -112,6 +112,8 @@ import {
 } from '../utils/pomodoroAccounting';
 import { getStableLocalUpdatedAtForAccountRefresh, selectLocalPayloadForAccountSync, shouldApplyAccountSyncSnapshot } from '../utils/accountSync';
 import { attachTimerActivityTiming, mergeTimerDiagnostics, normalizeTimerDiagnostics, preserveTimerLogTiming, type TimerDiagnosticEvent } from '../utils/timerDiagnostics.js';
+import { normalizePhaseSettings } from '../utils/phaseSettings.js';
+import { getFocusPhase, type FocusPhase } from '../utils/focusPhases';
 import { calculateLifetimeStatsFromData, EMPTY_LIFETIME_STATS } from '../utils/lifetimeStats';
 import { mergeOrderedEntitiesById, mergeTaskLists } from '../utils/stateMerge';
 import { pickTimerSpectatorSettings } from '../utils/timerShare';
@@ -202,6 +204,7 @@ interface TimerContextType {
   selectedCategoryId: number | null;
   activeTask: Task | null;
   activeColor?: string;
+  focusPhase: FocusPhase | null;
   scheduleBreaks: ScheduleBreak[];
   scheduleStartTime: string;
   sessionStartTime: string | null;
@@ -330,6 +333,7 @@ const getGuestKey = () => 'doro_guest_data';
 const getUserKey = (username: string) => `doro_user_${username}`;
 
 const DEFAULT_SETTINGS: TimerSettings = {
+  ...normalizePhaseSettings(undefined),
   timerPreset: 'classic',
   workDuration: 1500, 
   shortBreakDuration: 300, 
@@ -376,6 +380,7 @@ const normalizeSettings = (settings?: Partial<TimerSettings> | null): TimerSetti
   const nextSettings: TimerSettings = {
     ...DEFAULT_SETTINGS,
     ...source,
+    ...normalizePhaseSettings(source),
   };
   nextSettings.alarmSound = normalizeAlarmSound(source.alarmSound);
   nextSettings.alarmSoundVolume = normalizeVolumePercent(source.alarmSoundVolume);
@@ -3553,6 +3558,8 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             ...incomingSettings,
             disableBlur: prev.disableBlur,
             themeMode: prev.themeMode,
+            phasesEnabled: prev.phasesEnabled,
+            phaseColors: prev.phaseColors,
           }));
       }
       if (mode === 'full' && config.syncTasks && Array.isArray(remote.tasks)) {
@@ -4403,6 +4410,8 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const activeContext = findActiveContext(tasks);
   const activeTask = activeContext.task;
   const activeColor = activeContext.color;
+  const focusPhase = useMemo(() => getFocusPhase({ settings, pomodoroCount, logs, sessionStartTime }),
+    [settings.phasesEnabled, settings.phaseColors, settings.timerPreset, pomodoroCount, logs, sessionStartTime]);
   const activeCategoryId = typeof activeContext.categoryId === 'number' && Number.isFinite(activeContext.categoryId)
     ? activeContext.categoryId
     : null;
@@ -6823,6 +6832,8 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const updateSettings = (newSettings: TimerSettings) => {
     const safeSettings = normalizeSettings(newSettings);
+    const workTimerSettingsChanged = settings.workDuration !== safeSettings.workDuration
+      || settings.timerPreset !== safeSettings.timerPreset;
     const taskUnitsChanged = (settings.timerPreset === 'compact') !== (safeSettings.timerPreset === 'compact');
     const focusPresetBoundary = settings.timerPreset === 'focus' || safeSettings.timerPreset === 'focus';
     if (focusPresetBoundary && lockedTimerMode !== null) {
@@ -6833,7 +6844,7 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setTasks(prev => convertTaskPomodoroUnits(prev, settings, safeSettings));
     }
     setSettings(safeSettings);
-    if (!timerStarted && activeMode === 'work') {
+    if (!timerStarted && activeMode === 'work' && workTimerSettingsChanged) {
       setWorkTime(safeSettings.workDuration);
       if (!allPauseActive && !graceOpen) {
         anchorRuntimePhase('idle', { phaseStartWorkTime: safeSettings.workDuration });
@@ -6857,7 +6868,7 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       timerActivityStartTime: runtimeRef.current.activityStartIso ?? null,
       focusTimerDisplayOffsetSeconds,
       isScheduleOpen, setScheduleOpen, isWeeklyScheduleOpen, setWeeklyScheduleOpen, showCompletedTasks, setShowCompletedTasks,
-      activeTask, activeColor, showSummary, sessionStats,
+      activeTask, activeColor, focusPhase, showSummary, sessionStats,
       groupSessionId, userName, isHost, peerError, members, hostSyncConfig, clientSyncConfig, groupSessionConfig, groupGoalProgress, groupGoalPresetWarning, pendingJoinId, pendingMenuAction, groupNotice, guestTimerLockNotice,
       accountSyncState, accountSyncError, lastAccountSyncAt, isPreviewAccount, focusFriends, focusFriendsLoading, focusFriendsError, focusFriendNotice,
       login, logout, register, syncAccountNow, refreshAccountFromCloud,

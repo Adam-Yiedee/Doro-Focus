@@ -80,6 +80,13 @@ export default async (request) => {
   try {
     sanitizedData = sanitizeAccountPayload({
       ...body.accountData,
+      settings: {
+        ...body.accountData.settings,
+        phasesEnabled: Object.prototype.hasOwnProperty.call(body.accountData.settings || {}, 'phasesEnabled')
+          ? body.accountData.settings.phasesEnabled : currentAccount.settings?.phasesEnabled,
+        phaseColors: Object.prototype.hasOwnProperty.call(body.accountData.settings || {}, 'phaseColors')
+          ? body.accountData.settings.phaseColors : currentAccount.settings?.phaseColors,
+      },
       logs: preserveTimerLogTiming(body.accountData.logs, currentAccount.logs),
       timerDiagnostics: mergeTimerDiagnostics(currentAccount.timerDiagnostics, body.accountData.timerDiagnostics),
     }, publicUser, {
