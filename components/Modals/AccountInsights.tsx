@@ -41,6 +41,7 @@ type FocusWindow = {
   reasonCompletionWeight: number;
   isMiniPomo: boolean;
   isPomodoroWork: boolean;
+  resetsPomodoro: boolean;
 };
 type BreakWindow = {
   startMs: number;
@@ -452,6 +453,7 @@ const AccountInsights: React.FC<AccountInsightsProps> = ({
           isMiniPomo: isMiniPomodoroCompleteReason(entry.reason),
           isPomodoroWork: entry.source !== 'manual' && entry.type === 'work'
             && !normalizeLogReason(entry.reason).startsWith('grace period'),
+          resetsPomodoro: normalizeLogReason(entry.reason) === 'timer reset',
         };
       })
       .filter((window): window is FocusWindow => Boolean(window));

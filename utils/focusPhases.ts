@@ -1,7 +1,6 @@
 import type { LogEntry, TimerSettings } from '../types';
 import { normalizePhaseSettings } from './phaseSettings.js';
-import { getSessionPomodoroCompletionStats } from './sessionStats';
-import { getStandardPomodoroCountForTimer } from './pomodoroAccounting';
+import { getPomodoroCompletionStatsInRange } from './sessionStats';
 import { DEFAULT_BREAK_SURFACE, DEFAULT_WORK_SURFACE, getMutedSurfaceColor } from './palette';
 
 export interface FocusPhase {
@@ -9,23 +8,28 @@ export interface FocusPhase {
   color: string;
 }
 
+export const getPhaseDayWindow = (nowMs: number) => {
+  const start = new Date(nowMs);
+  start.setHours(3, 0, 0, 0);
+  if (nowMs < start.getTime()) start.setDate(start.getDate() - 1);
+  const end = new Date(start);
+  end.setDate(end.getDate() + 1);
+  end.setHours(3, 0, 0, 0);
+  return { startMs: start.getTime(), endMs: end.getTime() };
+};
+
 export const getFocusPhase = ({
-  settings, pomodoroCount, logs = [], sessionStartTime,
+  settings, logs = [], nowMs = Date.now(),
 }: {
   settings: Pick<TimerSettings, 'phasesEnabled' | 'phaseColors' | 'timerPreset'>;
-  pomodoroCount: number;
   logs?: LogEntry[];
-  sessionStartTime?: string | null;
+  nowMs?: number;
 }): FocusPhase | null => {
   const phaseSettings = normalizePhaseSettings(settings);
   if (!phaseSettings.phasesEnabled) return null;
-  const completionStats = getSessionPomodoroCompletionStats(logs, sessionStartTime);
-  // Logged units retain their original preset across mode changes. A restored
-  // timer or timer-only group sync may also have completions absent locally.
-  const timerCount = Number.isFinite(pomodoroCount) ? Math.max(0, Math.floor(pomodoroCount)) : 0;
-  const unloggedCount = Math.max(0, timerCount - completionStats.completedLogs);
-  const completed = completionStats.standardPomosCompleted
-    + getStandardPomodoroCountForTimer(unloggedCount, settings);
+  const day = getPhaseDayWindow(nowMs);
+  const completionStats = getPomodoroCompletionStatsInRange(logs, day.startMs, Math.min(day.endMs, nowMs + 1));
+  const completed = completionStats.standardPomosCompleted;
   const index = Math.floor(completed / 4);
   return { number: index + 1, color: phaseSettings.phaseColors[index % 4] };
 };

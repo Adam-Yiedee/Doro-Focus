@@ -30,12 +30,10 @@ import {
   GraceContext,
   TIMER_PRESETS,
   TIMER_RUNTIME_VERSION,
-  computeWorkCompletion,
   createRuntimeSnapshot,
   deriveRuntimeValues,
   detectRuntimeBoundaryCrossing,
   getBreakBankBaseForWorkCompletion,
-  getCompletedPhaseDuration,
   getDelayedStartBoundaryState,
   getMatchingTimerPreset,
   getProjectedTaskFinishSeconds,
@@ -113,7 +111,8 @@ import {
 import { getStableLocalUpdatedAtForAccountRefresh, selectLocalPayloadForAccountSync, shouldApplyAccountSyncSnapshot } from '../utils/accountSync';
 import { attachTimerActivityTiming, mergeTimerDiagnostics, normalizeTimerDiagnostics, preserveTimerLogTiming, type TimerDiagnosticEvent } from '../utils/timerDiagnostics.js';
 import { normalizePhaseSettings } from '../utils/phaseSettings.js';
-import { getFocusPhase, type FocusPhase } from '../utils/focusPhases';
+import { getFocusPhase, getPhaseDayWindow, type FocusPhase } from '../utils/focusPhases';
+import { planWorkCompletions } from '../utils/workCompletion';
 import { calculateLifetimeStatsFromData, EMPTY_LIFETIME_STATS } from '../utils/lifetimeStats';
 import { mergeOrderedEntitiesById, mergeTaskLists } from '../utils/stateMerge';
 import { pickTimerSpectatorSettings } from '../utils/timerShare';
@@ -1218,6 +1217,7 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [pastSessions, setPastSessions] = useState<SessionRecord[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [logs, setLogs] = useState<LogEntry[]>([]);
+  const [phaseClockMs, setPhaseClockMs] = useState(Date.now);
   const [selectedCategoryId, setSelectedCategoryId] = useState<number | null>(null);
   const [scheduleBreaks, setScheduleBreaks] = useState<ScheduleBreak[]>([]);
   const [scheduleStartTime, setScheduleStartTime] = useState<string>('08:00');
@@ -1284,7 +1284,6 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const workerRef = useRef<Worker | null>(null);
   const currentActivityStartRef = useRef<Date | null>(null);
   const delayedStartTargetTimeRef = useRef<string | null>(null);
-  const lastLoopTimeRef = useRef<number>(0);
   const lastBreakBoundaryAlertPhaseRef = useRef<number | null>(null);
   const focusTimerAutoEndedBreakStartRef = useRef<number | null>(null);
   const previousLegacyBreakTimeRef = useRef<number | null>(null);
@@ -1523,6 +1522,8 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       delayedStartTargetTime?: string | null;
       scheduleStartTime?: string;
       focusTimerDisplayOffsetSeconds?: number;
+      nowMs?: number;
+      phaseStartedAtMs?: number;
     },
   ) => {
     const phaseWorkTime = overrides?.phaseStartWorkTime ?? workTime;
@@ -1543,13 +1544,14 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const snapshot = createRuntimeSnapshot({
       sourceTabId: tabIdRef.current,
       phase,
-      nowMs: Date.now(),
+      nowMs: overrides?.nowMs ?? Date.now(),
       workTime: phaseWorkTime,
       breakTime: phaseBreakTime,
       allPauseTime: phaseAllPause,
       graceTotal: phaseGraceTotal,
       activityStartIso: overrides?.activityStartIso ?? (currentActivityStartRef.current ? currentActivityStartRef.current.toISOString() : null),
     });
+    if (overrides?.phaseStartedAtMs !== undefined) snapshot.phaseStartedAtMs = overrides.phaseStartedAtMs;
     recordTimerDiagnosticRef.current('phase', {
       nextRuntime: snapshot,
       sessionStartMs: overrides?.sessionStartTime ? Date.parse(overrides.sessionStartTime) : (sessionStartTime ? Date.parse(sessionStartTime) : null),
@@ -4410,15 +4412,37 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const activeContext = findActiveContext(tasks);
   const activeTask = activeContext.task;
   const activeColor = activeContext.color;
-  const focusPhase = useMemo(() => getFocusPhase({ settings, pomodoroCount, logs, sessionStartTime }),
-    [settings.phasesEnabled, settings.phaseColors, settings.timerPreset, pomodoroCount, logs, sessionStartTime]);
+  useEffect(() => {
+    if (!settings.phasesEnabled) return;
+    let timeout: ReturnType<typeof setTimeout>;
+    const refresh = () => {
+      clearTimeout(timeout);
+      const nowMs = Date.now();
+      setPhaseClockMs(nowMs);
+      timeout = setTimeout(refresh, Math.max(1, getPhaseDayWindow(nowMs).endMs - nowMs));
+    };
+    const onVisible = () => { if (document.visibilityState === 'visible') refresh(); };
+    refresh();
+    window.addEventListener('focus', refresh);
+    window.addEventListener('pageshow', refresh);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      clearTimeout(timeout);
+      window.removeEventListener('focus', refresh);
+      window.removeEventListener('pageshow', refresh);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [settings.phasesEnabled]);
+  const focusPhase = useMemo(() => getFocusPhase({ settings, logs, nowMs: Date.now() }),
+    [settings.phasesEnabled, settings.phaseColors, logs, phaseClockMs]);
   const activeCategoryId = typeof activeContext.categoryId === 'number' && Number.isFinite(activeContext.categoryId)
     ? activeContext.categoryId
     : null;
 
-  const withTimerActivityTiming = useCallback((entry: LogEntry): LogEntry => {
+  const withTimerActivityTiming = useCallback((entry: LogEntry, timing?: Pick<TimerDiagnosticEvent, 'runtime' | 'pomodoroCount'>): LogEntry => {
     if (entry.source === 'manual' || entry.type === 'task-complete' || entry.timing) return entry;
     const event = recordTimerDiagnosticRef.current('activity', {
+      ...timing,
       activity: {
         type: entry.type, startMs: Date.parse(entry.start), endMs: Date.parse(entry.end), durationSeconds: entry.duration,
       },
@@ -4426,16 +4450,14 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return attachTimerActivityTiming(entry, event);
   }, []);
 
-  const prependLogEntry = useCallback((rawEntry: LogEntry) => {
-    const entry = withTimerActivityTiming(rawEntry);
-    setLogs(prev => {
-      const nextLogs = [entry, ...prev];
-      logsRef.current = nextLogs;
-      return nextLogs;
-    });
+  const prependLogEntry = useCallback((rawEntry: LogEntry, timing?: Pick<TimerDiagnosticEvent, 'runtime' | 'pomodoroCount'>) => {
+    const entry = withTimerActivityTiming(rawEntry, timing);
+    const nextLogs = [entry, ...logsRef.current];
+    logsRef.current = nextLogs;
+    setLogs(nextLogs);
   }, [withTimerActivityTiming]);
 
-  const logActivity = useCallback((type: LogEntry['type'], start: Date, duration: number, reason: string = '', taskOverride?: Task, endOverride?: Date) => {
+  const logActivity = useCallback((type: LogEntry['type'], start: Date, duration: number, reason: string = '', taskOverride?: Task, endOverride?: Date, timing?: Pick<TimerDiagnosticEvent, 'runtime' | 'pomodoroCount'>) => {
     const selectedTask = taskOverride || findSelectedTask(tasks);
     const currentContext = findActiveContext(tasks);
     const effectiveCategoryId = typeof currentContext.categoryId === 'number' && Number.isFinite(currentContext.categoryId)
@@ -4450,7 +4472,7 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       categoryId: selectedTask ? effectiveCategoryId : null,
       ...categorySnapshot,
     };
-    prependLogEntry(entry);
+    prependLogEntry(entry, timing);
   }, [categories, prependLogEntry, tasks]);
 
   const flushActiveWorkContextSegment = useCallback((reason = 'Task/Category Switch') => {
@@ -4682,7 +4704,9 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       lastTickRef.current = now.getTime();
       playSwitch();
       anchorRuntimePhase('running-work', {
-        phaseStartWorkTime: nextWorkTime,
+        nowMs: now.getTime(),
+        phaseStartedAtMs: focusStartMs,
+        phaseStartWorkTime: settings.workDuration,
         phaseStartBreakTime: 0,
         phaseStartGraceTotal: 0,
         activityStartIso: focusStartDate.toISOString(),
@@ -4776,66 +4800,67 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     });
   }, [anchorRuntimePhase, graceOpen, lockedTimerMode, logActivity, sendNotification, settings.alarmSound, settings.alarmSoundVolume, settings.timerPreset, settings.workDuration, showTimerTabTitleNotification, workTime]);
 
-  const handleWorkLoopComplete = useCallback((initialGraceSeconds: number = 0) => {
-    if (isProcessingRef.current) return;
-    const now = Date.now();
-    if (now - lastLoopTimeRef.current < 5000) return; 
-    
-    isProcessingRef.current = true;
-    lastLoopTimeRef.current = now;
-    
+  const handleWorkLoopComplete = useCallback((initialGraceSeconds: number = 0, now: number = Date.now()) => {
+    if (isProcessingRef.current) return null;
     const breakBankBase = getBreakBankBaseForWorkCompletion({
       breakTime,
       runtimeSnapshot: runtimeRef.current,
       nowMs: now,
     });
-    const completion = computeWorkCompletion(pomodoroCount, breakBankBase, settings);
+    const plan = planWorkCompletions({
+      runtime: runtimeRef.current, activityStartMs: currentActivityStartRef.current?.getTime(),
+      nowMs: now, pomodoroCount, breakTime: breakBankBase, settings,
+      lockedWork: lockedTimerMode === 'work', overflowSeconds: initialGraceSeconds,
+    });
+    if (!plan) return null;
+    isProcessingRef.current = true;
+    const completion = plan.completion;
     const shouldAutoStartNextFocus = shouldAutoStartTwoInARowFocus(completion.nextPomoCount, settings);
     const isFocusTimerPreset = settings.timerPreset === 'focus';
-    const shouldStartNextFocus = shouldAutoStartNextFocus || lockedTimerMode === 'work' || isFocusTimerPreset;
+    const shouldStartNextFocus = plan.continueWork;
     if (!isFocusTimerPreset && (!shouldAutoStartNextFocus || settings.miniPomoAutoStartSoundEnabled)) {
       playAlarm(shouldAutoStartNextFocus ? settings.twoInARowStartSound : settings.alarmSound, {
         volume: settings.alarmSoundVolume,
       });
     }
-    const nextWorkTime = shouldStartNextFocus ? settings.workDuration : 0;
+    const nextWorkTime = plan.nextWorkTime;
 
     setBreakTime(completion.nextBreakTime);
     setPomodoroCount(completion.nextPomoCount);
     setWorkTime(nextWorkTime);
 
-    if (currentActivityStartRef.current) {
+    for (const segment of plan.segments) {
       logActivity(
         'work',
-        currentActivityStartRef.current,
-        getCompletedPhaseDuration({
-          snapshot: runtimeRef.current,
-          mode: 'work',
-          nowMs: now,
-          overflowSeconds: initialGraceSeconds,
-          activityStartIso: currentActivityStartRef.current.toISOString(),
-          fallbackDuration: settings.workDuration,
-        }),
+        new Date(segment.startMs),
+        segment.durationSeconds,
         getCompletionReasonForSettings(settings),
+        undefined,
+        new Date(segment.endMs),
+        { runtime: segment.runtime, pomodoroCount: segment.pomodoroCount },
       );
-      currentActivityStartRef.current = null; 
     }
+    currentActivityStartRef.current = null;
     
     setTasks(prevTasks => {
-        const selected = findSelectedTask(prevTasks);
-        if (!selected) return prevTasks;
+      let updatedTasks = prevTasks;
+      for (let index = 0; index < plan.segments.length; index += 1) {
+        const selected = findSelectedTask(updatedTasks);
+        if (!selected) break;
         const todayKey = getDateKey(new Date());
         if (selected.checked) {
-            return normalizeTaskState(prevTasks, {
+            updatedTasks = normalizeTaskState(updatedTasks, {
                 selectFirstAvailableIfNoSelection: true,
                 preserveSelectedCompleted: true,
             });
+            continue;
         }
         if (isDeferredTaskFromToday(selected, todayKey)) {
-            return normalizeTaskState(prevTasks, { selectFirstAvailableIfNoSelection: true });
+            updatedTasks = normalizeTaskState(updatedTasks, { selectFirstAvailableIfNoSelection: true });
+            continue;
         }
         
-        let updatedTasks = incrementCompletedInTree(prevTasks, selected.id);
+        updatedTasks = incrementCompletedInTree(updatedTasks, selected.id);
         
         const updatedSelected = findTask(updatedTasks, selected.id);
         if (updatedSelected) {
@@ -4845,10 +4870,12 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
              }
         }
         
-        return normalizeTaskState(updatedTasks, {
+        updatedTasks = normalizeTaskState(updatedTasks, {
             selectFirstAvailableIfNoSelection: true,
             preserveSelectedCompleted: Boolean(updatedSelected?.checked),
         });
+      }
+      return updatedTasks;
     });
 
     if (!isFocusTimerPreset) {
@@ -4859,13 +4886,13 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             ? "Mini-Pomo Complete"
             : "Focus Session Complete",
         shouldStartNextFocus
-          ? `${Math.floor(completion.reward/60)} minutes added to break bank. Next focus started.`
-          : `${Math.floor(completion.reward/60)} minutes added to break bank.`,
+          ? `${Math.floor(plan.totalRewardSeconds/60)} minutes added to break bank. Next focus started.`
+          : `${Math.floor(plan.totalRewardSeconds/60)} minutes added to break bank.`,
       );
     }
 
     if (shouldStartNextFocus) {
-      const nextActivityStart = new Date();
+      const nextActivityStart = new Date(plan.nextActivityStartMs!);
       currentActivityStartRef.current = nextActivityStart;
       setTimerStarted(true);
       setActiveMode('work');
@@ -4875,6 +4902,7 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setGraceOpen(false);
       lastTickRef.current = Date.now();
       anchorRuntimePhase('running-work', {
+        nowMs: now,
         phaseStartWorkTime: nextWorkTime,
         phaseStartBreakTime: completion.nextBreakTime,
         phaseStartGraceTotal: 0,
@@ -4888,29 +4916,37 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         pomodoroCount: completion.nextPomoCount,
       });
       setTimeout(() => { isProcessingRef.current = false; }, 2000);
-      return;
+      return plan;
     }
 
     showTimerTabTitleNotification('workDone');
     setTimerStarted(false);
     setGraceContext('afterWork');
-    setGraceTotal(initialGraceSeconds);
+    setGraceTotal(plan.graceSeconds);
     setGraceOpen(true);
     anchorRuntimePhase('grace', {
+      nowMs: now,
       phaseStartWorkTime: 0,
       phaseStartBreakTime: completion.nextBreakTime,
-      phaseStartGraceTotal: initialGraceSeconds,
+      phaseStartGraceTotal: plan.graceSeconds,
       activityStartIso: null,
       activeMode: 'work',
       timerStarted: false,
       isIdle: false,
       graceOpen: true,
       graceContext: 'afterWork',
-      graceTotal: initialGraceSeconds,
+      graceTotal: plan.graceSeconds,
       pomodoroCount: completion.nextPomoCount,
     });
     setTimeout(() => { isProcessingRef.current = false; }, 2000);
+    return plan;
   }, [settings, logActivity, sendNotification, pomodoroCount, breakTime, anchorRuntimePhase, lockedTimerMode, showTimerTabTitleNotification]);
+
+  const catchUpContinuousWork = useCallback((nowMs: number) => {
+    if (settings.timerPreset !== 'focus' || runtimeRef.current.phase !== 'running-work') return null;
+    const boundary = detectRuntimeBoundaryCrossing(runtimeRef.current, nowMs);
+    return boundary?.mode === 'work' ? handleWorkLoopComplete(boundary.overflowSeconds, nowMs) : null;
+  }, [settings.timerPreset, handleWorkLoopComplete]);
 
   useEffect(() => {
     if (!legacyRuntimeMode) return;
@@ -5260,7 +5296,7 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (Math.abs(derived.breakTime - breakTime) > 0.05) setBreakTime(derived.breakTime);
       const boundary = detectRuntimeBoundaryCrossing(runtime, now);
       if (boundary?.mode === 'work') {
-        handleWorkLoopComplete(boundary.overflowSeconds);
+        handleWorkLoopComplete(boundary.overflowSeconds, now);
       }
       return;
     }
@@ -5671,9 +5707,28 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     emitLocalGroupEvent('timer-started');
   };
 
-  const stopTimer = (opts?: { silentGroupEvent?: boolean }) => {
+  const stopTimer = (opts?: { silentGroupEvent?: boolean; skipActivityLog?: boolean; reason?: string; atMs?: number }) => {
     if (blockGuestTimerControl()) return;
+    const stopNowMs = opts?.atMs ?? Date.now();
     const wasDelayedStart = Boolean(delayedStartTargetTimeRef.current);
+    const caughtUpWork = wasDelayedStart ? null : catchUpContinuousWork(stopNowMs);
+    const stoppedRuntime = runtimeRef.current;
+    const stoppedValues = deriveRuntimeValues(stoppedRuntime, stopNowMs);
+    const start = currentActivityStartRef.current;
+    if (!opts?.skipActivityLog && !wasDelayedStart && start && timerStarted && !isIdle
+      && (stoppedRuntime.phase === 'running-work' || stoppedRuntime.phase === 'running-break')) {
+      const plannedEnd = stoppedRuntime.phaseStartedAtMs !== null
+        ? stoppedRuntime.phaseStartedAtMs + Math.max(0, stoppedRuntime.phaseStartWorkTime) * 1000 : stopNowMs;
+      const endMs = activeMode === 'work' && settings.timerPreset !== 'focus' && lockedTimerMode !== 'work'
+        ? Math.min(stopNowMs, plannedEnd) : stopNowMs;
+      const seconds = (endMs - start.getTime()) / 1000;
+      if (seconds > 0.5) logActivity(activeMode, start, seconds, opts?.reason || 'Timer Stopped', undefined, new Date(endMs));
+    }
+    currentActivityStartRef.current = null;
+    if (!wasDelayedStart) {
+      setWorkTime(stoppedValues.workTime);
+      setBreakTime(stoppedValues.breakTime);
+    }
     if (wasDelayedStart) {
       setDelayedStartTargetTime(null);
       delayedStartTargetTimeRef.current = null;
@@ -5684,6 +5739,11 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
     setTimerStarted(false);
     anchorRuntimePhase('idle', {
+      nowMs: stopNowMs,
+      phaseStartWorkTime: wasDelayedStart ? settings.workDuration : stoppedValues.workTime,
+      phaseStartBreakTime: wasDelayedStart ? 0 : stoppedValues.breakTime,
+      pomodoroCount: caughtUpWork?.nextPomoCount ?? pomodoroCount,
+      activityStartIso: null,
       ...(wasDelayedStart ? {
         phaseStartWorkTime: settings.workDuration,
         phaseStartBreakTime: 0,
@@ -5785,6 +5845,8 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const performSwitch = (targetMode: TimerMode) => {
     if (blockGuestTimerControl()) return;
     const switchStartedAt = new Date();
+    const caughtUpWork = catchUpContinuousWork(switchStartedAt.getTime());
+    const switchValues = deriveRuntimeValues(runtimeRef.current, switchStartedAt.getTime());
     const delayedStartTargetIso = delayedStartTargetTimeRef.current;
     const isDelayedStartCountdown = Boolean(delayedStartTargetIso && timerStarted && !isIdle && activeMode === 'break');
     const manualEarlySessionStart = isDelayedStartCountdown && targetMode === 'work';
@@ -5799,8 +5861,8 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const shouldClearTimerLock = lockedTimerMode !== null && lockedTimerMode !== targetMode;
     playSwitch(targetMode === 'break' ? 'break-bank' : 'default');
     if (!isIdle && currentActivityStartRef.current && !isDelayedStartCountdown) {
-        const duration = (Date.now() - currentActivityStartRef.current.getTime()) / 1000;
-        logActivity(activeMode, currentActivityStartRef.current, duration, 'Switch');
+        const duration = (switchStartedAt.getTime() - currentActivityStartRef.current.getTime()) / 1000;
+        logActivity(activeMode, currentActivityStartRef.current, duration, 'Switch', undefined, switchStartedAt);
     }
     if (isDelayedStartCountdown) {
       setDelayedStartTargetTime(null);
@@ -5814,6 +5876,8 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setLockedTimerStartedAtMs(null);
     }
     setActiveMode(targetMode);
+    setWorkTime(switchValues.workTime);
+    setBreakTime(manualEarlySessionStart ? 0 : switchValues.breakTime);
     setIsIdle(false);
     setGraceOpen(false);
     setGraceContext(null);
@@ -5822,7 +5886,10 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setTimerStarted(true);
     lastTickRef.current = switchStartedAt.getTime();
     anchorRuntimePhase(targetMode === 'work' ? 'running-work' : 'running-break', {
-      phaseStartBreakTime: manualEarlySessionStart ? 0 : undefined,
+      nowMs: switchStartedAt.getTime(),
+      phaseStartWorkTime: switchValues.workTime,
+      phaseStartBreakTime: manualEarlySessionStart ? 0 : switchValues.breakTime,
+      pomodoroCount: caughtUpWork?.nextPomoCount ?? pomodoroCount,
       activityStartIso: currentActivityStartRef.current.toISOString(),
       activeMode: targetMode,
       timerStarted: true,
@@ -5856,15 +5923,17 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const resetMode: TimerMode = isFocusTimerPreset && wasDelayedStart ? 'work' : activeMode;
     const focusResetSessionStartTime = isFocusTimerPreset ? resetStartedAt.toISOString() : undefined;
     const focusResetScheduleStartTime = isFocusTimerPreset ? getScheduleStartLabel(resetStartedAt) : undefined;
-    stopTimer({ silentGroupEvent: true });
-    const nextWorkTime = resetMode === 'work' ? (customSeconds !== undefined ? customSeconds : settings.workDuration) : workTime;
-    const nextBreakTime = resetMode === 'break' ? (customSeconds !== undefined ? customSeconds : breakTime) : breakTime;
+    stopTimer({ silentGroupEvent: true, reason: 'Timer Reset', atMs: resetStartedAt.getTime() });
+    const resetValues = deriveRuntimeValues(runtimeRef.current, resetStartedAt.getTime());
+    const nextWorkTime = resetMode === 'work' ? (customSeconds !== undefined ? customSeconds : settings.workDuration) : resetValues.workTime;
+    const nextBreakTime = resetMode === 'break' ? (customSeconds !== undefined ? customSeconds : resetValues.breakTime) : resetValues.breakTime;
     if (resetMode !== activeMode) setActiveMode(resetMode);
     if (resetMode === 'work') setWorkTime(nextWorkTime);
     else setBreakTime(nextBreakTime);
     if (isFocusTimerPreset && focusResetSessionStartTime && focusResetScheduleStartTime) {
       const checkedTaskIds = getCheckedTaskIdSet(tasks);
       setFocusTimerDisplayOffsetSeconds(0);
+      setPomodoroCount(0);
       setSessionStartTime(focusResetSessionStartTime);
       setScheduleStartTime(focusResetScheduleStartTime);
       sessionTaskBaselineRef.current = {
@@ -5884,6 +5953,7 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setTimerStarted(true);
     lastTickRef.current = resetStartedAt.getTime();
     anchorRuntimePhase(resetMode === 'work' ? 'running-work' : 'running-break', {
+      nowMs: resetStartedAt.getTime(),
       phaseStartWorkTime: nextWorkTime,
       phaseStartBreakTime: nextBreakTime,
       activityStartIso: resetStartedAt.toISOString(),
@@ -5894,6 +5964,7 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       graceContext: null,
       graceTotal: 0,
       ...(isFocusTimerPreset ? {
+        pomodoroCount: 0,
         sessionStartTime: focusResetSessionStartTime,
         scheduleStartTime: focusResetScheduleStartTime,
         focusTimerDisplayOffsetSeconds: 0,
@@ -5906,6 +5977,8 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const confirmAllPause = (reason: string) => {
     if (blockGuestTimerControl()) return;
     const pauseStart = Date.now();
+    const caughtUpWork = catchUpContinuousWork(pauseStart);
+    const pauseValues = deriveRuntimeValues(runtimeRef.current, pauseStart);
     const delayedStartPauseState = getDelayedStartBoundaryState(delayedStartTargetTimeRef.current, pauseStart);
     const isDelayedStartPending = Boolean(delayedStartPauseState && !delayedStartPauseState.hasReachedTarget);
     const isDelayedStartReady = Boolean(delayedStartPauseState?.hasReachedTarget);
@@ -5954,7 +6027,7 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setLockedTimerMode(null);
       setLockedTimerStartedAtMs(null);
     } else {
-      stopTimer({ silentGroupEvent: true });
+      stopTimer({ silentGroupEvent: true, skipActivityLog: true, atMs: pauseStart });
     }
     currentActivityStartRef.current = null;
     setAllPauseReason(reason);
@@ -5965,6 +6038,10 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setGraceContext(null);
     setGraceTotal(0);
     anchorRuntimePhase('all-pause', {
+      nowMs: pauseStart,
+      phaseStartWorkTime: pauseValues.workTime,
+      phaseStartBreakTime: pauseValues.breakTime,
+      pomodoroCount: caughtUpWork?.nextPomoCount ?? pomodoroCount,
       ...(delayedStartPauseState ? {
         phaseStartWorkTime: delayedPauseWorkTime,
         phaseStartBreakTime: 0,
@@ -6140,6 +6217,7 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const effectiveEndMs = typeof options?.effectiveEndMs === 'number' && Number.isFinite(options.effectiveEndMs)
       ? options.effectiveEndMs
       : Date.now();
+    const caughtUpWork = catchUpContinuousWork(effectiveEndMs);
     const effectiveEndDate = new Date(effectiveEndMs);
     const effectiveEndIso = effectiveEndDate.toISOString();
     const creditedSessionEndMs = allPauseActive && typeof allPauseStartTime === 'number' && Number.isFinite(allPauseStartTime)
@@ -6352,7 +6430,7 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       sessionEndTime: creditedSessionEndIso,
       categories,
       pendingActivity,
-      pomodoroCount,
+      pomodoroCount: caughtUpWork?.nextPomoCount ?? pomodoroCount,
       settings: {
         timerPreset: settings.timerPreset,
         workDuration: settings.workDuration,
@@ -6474,6 +6552,7 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
     setShowSummary(options?.showSummary !== false);
   }, [
+    catchUpContinuousWork,
     activeCategoryId,
     activeColor,
     activeMode,

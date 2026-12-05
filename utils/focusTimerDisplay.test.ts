@@ -19,6 +19,13 @@ const makeLog = (overrides: Partial<LogEntry>): LogEntry => ({
 });
 
 describe('focus timer display accounting', () => {
+  it('does not add a persisted stop segment to the countdown elapsed time a second time', () => {
+    const log = makeLog({ start: '2026-07-18T09:00:00.000Z', end: '2026-07-18T09:15:00.000Z', duration: 900, reason: 'Timer Stopped' });
+    expect(getFocusTimerDisplaySeconds({
+      logs: [log], sessionStartTime: log.start, nowMs: Date.parse('2026-07-18T09:30:00.000Z'),
+      timerStarted: false, isIdle: false, activeMode: 'work', workDuration: 1500, workTime: 600,
+    })).toBe(900);
+  });
   it('counts up from the session start when no activity has been logged yet', () => {
     expect(getFocusTimerDisplaySeconds({
       logs: [],

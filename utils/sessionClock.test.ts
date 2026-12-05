@@ -37,6 +37,13 @@ const buildCycles = (
 }));
 
 describe('buildSessionClockCycleOverlayWindows', () => {
+  it('starts a fresh numbered interval after a timer reset', () => {
+    const overlays = buildSessionClockCycleOverlayWindows({
+      focusWindows: [{ ...focus(0, 10), resetsPomodoro: true }, focus(10, 35, true)],
+      breakWindows: [], sessionStartMs: atMinute(0), sessionEndMs: atMinute(40),
+    });
+    expect(overlays).toEqual([{ index: 1, startMs: atMinute(10), endMs: atMinute(35) }]);
+  });
   it('starts a completed pomo at the first split work segment', () => {
     expect(buildCycles([
       focus(0, 8),

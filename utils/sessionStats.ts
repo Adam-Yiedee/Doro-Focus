@@ -252,6 +252,16 @@ export const getSessionPomodoroCompletionStats = (
   getSessionEndMs(sessionEndTime),
 ));
 
+export const getPomodoroCompletionStatsInRange = (logs: LogEntry[], startMs: number, endMs: number) => (
+  getPomodoroCompletionStatsFromLogs(
+    getLogsForSession(logs, new Date(startMs - 1).toISOString(), new Date(endMs).toISOString())
+      .filter(entry => {
+        const completedAtMs = getLogEndMs(entry);
+        return completedAtMs !== null && completedAtMs >= startMs && completedAtMs < endMs;
+      }),
+  )
+);
+
 const getCategoryKey = (
   entry: Pick<LogEntry, 'categoryId'>,
   resolvedName: string,

@@ -105,13 +105,17 @@ export const getFocusTimerDisplaySeconds = ({
         : currentActivityStartMs;
       activeFocusSeconds = Math.max(0, (nowMs - (activeStartMs ?? nowMs)) / 1000);
     } else if (!allPauseActive && !graceOpen) {
+      const hasFlushedStop = logs.some(entry => entry.type === 'work' && entry.source !== 'manual'
+        && (entry.reason === 'Timer Stopped' || entry.reason === 'Timer Reset')
+        && (getLogStartMs(entry) ?? -Infinity) >= sessionStartMs
+        && getLogEndMs(entry) === currentActivityStartMs);
       const safeWorkDuration = typeof workDuration === 'number' && Number.isFinite(workDuration)
         ? Math.max(0, workDuration)
         : 0;
       const safeWorkTime = typeof workTime === 'number' && Number.isFinite(workTime)
         ? Math.max(0, workTime)
         : safeWorkDuration;
-      activeFocusSeconds = Math.max(0, safeWorkDuration - safeWorkTime);
+      activeFocusSeconds = hasFlushedStop ? 0 : Math.max(0, safeWorkDuration - safeWorkTime);
     }
   }
 

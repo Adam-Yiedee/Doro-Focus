@@ -4,6 +4,7 @@ export type SessionClockFocusWindowInput = {
   reasonCompletionWeight?: number;
   isMiniPomo?: boolean;
   isPomodoroWork?: boolean;
+  resetsPomodoro?: boolean;
 };
 
 export type SessionClockBreakWindowInput = {
@@ -79,6 +80,7 @@ export const buildSessionClockCycleOverlayWindows = ({
       lastCompletionEndMs = event.segmentEndMs;
       currentCycleStartMs = null;
     }
+    if (event.resetsPomodoro) currentCycleStartMs = null;
   });
 
   return overlays;

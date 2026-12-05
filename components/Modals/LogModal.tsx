@@ -5734,7 +5734,7 @@ const LogModal: React.FC<LogModalProps> = ({ isOpen, onClose }) => {
                   ))}
                 </div>
                 <p className="text-xs leading-relaxed text-white/45">
-                  Colors repeat every four phases. Each session starts at Phase 1. Breaks keep their usual color.
+                  Colors repeat every four phases. Progress carries across sessions and resets daily at 3 a.m. Breaks keep their usual color.
                 </p>
               </>
             )}
