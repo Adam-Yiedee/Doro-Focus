@@ -28,10 +28,17 @@ export const selectLocalPayloadForAccountSync = <T extends PayloadLike>(
   return options.livePayload ?? null;
 };
 
+/**
+ * How old the account data on this device is, compared with the cloud.
+ * `lastApplied` is what this tab last took over from the cloud. A refresh only runs when nothing waits to be saved,
+ * so the data is exactly that old, however often a running timer has rewritten the cache since.
+ */
 export const getStableLocalUpdatedAtForAccountRefresh = (
   cachedPayload?: PayloadLike | null,
   remotePayload?: PayloadLike | null,
+  lastApplied?: PayloadLike | null,
 ): string | undefined => {
+  if (typeof lastApplied?.updatedAt === 'string') return lastApplied.updatedAt;
   if (typeof cachedPayload?.updatedAt === 'string') return cachedPayload.updatedAt;
   if (typeof remotePayload?.updatedAt === 'string') return remotePayload.updatedAt;
   return undefined;

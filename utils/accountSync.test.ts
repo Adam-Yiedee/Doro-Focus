@@ -80,4 +80,12 @@ describe('getStableLocalUpdatedAtForAccountRefresh', () => {
       { updatedAt: '2026-03-15T10:05:00.000Z' },
     )).toBe('2026-03-15T10:05:00.000Z');
   });
+
+  it('uses what was last taken from the cloud when a running timer has rewritten the cache since', () => {
+    expect(getStableLocalUpdatedAtForAccountRefresh(
+      { updatedAt: '2026-03-15T10:09:59.000Z' },
+      { updatedAt: '2026-03-15T10:05:00.000Z' },
+      { updatedAt: '2026-03-15T10:00:00.000Z' },
+    )).toBe('2026-03-15T10:00:00.000Z');
+  });
 });
