@@ -156,6 +156,7 @@ export interface SessionStats {
 type PendingMenuAction = 'new-category';
 
 const ACCOUNT_SYNC_SAVE_DEBOUNCE_MS = 2500;
+const ACCOUNT_REFRESH_MS = 12000;
 const FOCUS_FRIENDS_REFRESH_MS = 15000;
 
 const isBrowserTabVisible = () => {
@@ -1296,7 +1297,11 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const hasPendingLocalAccountChangesRef = useRef(false);
   const pendingAccountSyncAfterInFlightRef = useRef(false);
   const syncAccountNowRef = useRef<(() => Promise<boolean>) | null>(null);
+  const refreshAccountFromCloudRef = useRef<((options?: { force?: boolean }) => Promise<boolean>) | null>(null);
+  const accountSaveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const accountRevisionRef = useRef(0);
+  // What this tab last took over from the cloud. The cached payload is no measure for that: a running timer rewrites it every second.
+  const lastAppliedAccountRef = useRef<{ username: string; updatedAt?: string } | null>(null);
   const hasHydratedCloudForUserRef = useRef<string | null>(null);
   const seenFocusFriendActionIdsRef = useRef<Set<string>>(new Set());
   const seenFocusFriendRequestIdsRef = useRef<Set<string>>(new Set());
@@ -1840,6 +1845,7 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       isApplyingCloudSnapshotRef.current = true;
       try {
           accountRevisionRef.current = getPayloadRevision(payload);
+          lastAppliedAccountRef.current = { username: accountUsername, updatedAt: payload.updatedAt };
           localStorage.setItem(getUserKey(accountUsername), JSON.stringify(payload));
           localStorage.setItem('doro_last_user', accountUsername);
           setUserName(normalizeStoredUserName(payload.userName, accountUsername));
@@ -2566,7 +2572,11 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           const cloudUser = remote.user;
           const localCacheKey = getUserKey(cloudUser.username);
           const cachedLocalRaw: TimerPersistencePayload = JSON.parse(localStorage.getItem(localCacheKey) || '{}');
-          const stableLocalUpdatedAt = getStableLocalUpdatedAtForAccountRefresh(cachedLocalRaw, remote.accountData);
+          const stableLocalUpdatedAt = getStableLocalUpdatedAtForAccountRefresh(
+            cachedLocalRaw,
+            remote.accountData,
+            lastAppliedAccountRef.current?.username === cloudUser.username ? lastAppliedAccountRef.current : null,
+          );
           const liveLocalRaw = buildPersistencePayload({
             updatedAt: stableLocalUpdatedAt,
             userOverride: user.username === cloudUser.username
@@ -2854,17 +2864,30 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setSelectedCategoryId(null);
   }, [categories, selectedCategoryId]);
 
-  useEffect(() => {
-      if (!user || !authToken || isPreviewAuthToken(authToken)) return;
-      if (hasHydratedCloudForUserRef.current === user.username) return;
-      void refreshAccountFromCloud();
-  }, [authToken, refreshAccountFromCloud, user]);
+  refreshAccountFromCloudRef.current = refreshAccountFromCloud;
+
+  // syncAccountNow and refreshAccountFromCloud are new functions after every render. The effects below call them through
+  // their refs: as dependencies they would start the effects again each time, and mark an untouched account as changed.
+  const accountUsername = user?.username;
 
   useEffect(() => {
-      if (!user || !authToken || isPreviewAuthToken(authToken)) return;
-      const interval = setInterval(() => { void refreshAccountFromCloud({ force: false }); }, 12000);
+      if (!accountUsername || !authToken || isPreviewAuthToken(authToken)) return;
+      if (hasHydratedCloudForUserRef.current === accountUsername) return;
+      void refreshAccountFromCloudRef.current?.();
+  }, [accountUsername, authToken]);
+
+  useEffect(() => {
+      if (!accountUsername || !authToken || isPreviewAuthToken(authToken)) return;
+      const interval = setInterval(() => {
+          if (hasPendingLocalAccountChangesRef.current) {
+              // A save that failed (offline, server error) is tried again here.
+              if (accountSaveTimeoutRef.current === null) void syncAccountNowRef.current?.();
+              return;
+          }
+          void refreshAccountFromCloudRef.current?.({ force: hasHydratedCloudForUserRef.current !== accountUsername });
+      }, ACCOUNT_REFRESH_MS);
       return () => clearInterval(interval);
-  }, [authToken, refreshAccountFromCloud, user]);
+  }, [accountUsername, authToken]);
 
   useEffect(() => {
       if (!user || !authToken || isPreviewAuthToken(authToken)) {
@@ -2900,13 +2923,22 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   useEffect(() => {
       if (!user || !authToken || isPreviewAuthToken(authToken)) return;
-      if (skipSaveRef.current || isApplyingCloudSnapshotRef.current) return;
+      if (isApplyingCloudSnapshotRef.current) return;
+      // Loading a snapshot is no change of the account, but an edit in the same moment is (markAccountSyncDirty).
+      if (skipSaveRef.current && !hasPendingLocalAccountChangesRef.current) return;
       accountSyncVersionRef.current += 1;
       hasPendingLocalAccountChangesRef.current = true;
       setAccountSyncState((prev) => (prev === 'syncing' ? prev : 'pending'));
       // Debounce signed-in saves from timer phase transitions, not per-second countdown ticks.
-      const timeout = setTimeout(() => { void syncAccountNow(); }, ACCOUNT_SYNC_SAVE_DEBOUNCE_MS);
-      return () => clearTimeout(timeout);
+      const timeout = setTimeout(() => {
+          accountSaveTimeoutRef.current = null;
+          void syncAccountNowRef.current?.();
+      }, ACCOUNT_SYNC_SAVE_DEBOUNCE_MS);
+      accountSaveTimeoutRef.current = timeout;
+      return () => {
+          clearTimeout(timeout);
+          accountSaveTimeoutRef.current = null;
+      };
   }, [
       user,
       authToken,
@@ -2933,7 +2965,6 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       delayedStartTargetTime,
       userName,
       accountTimerSyncNonce,
-      syncAccountNow,
   ]);
 
   // Capture progress between transitions and before backgrounding. No per-tick
@@ -6663,7 +6694,7 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   };
 
   const markAccountSyncDirty = () => {
-    if (skipSaveRef.current || isApplyingCloudSnapshotRef.current) return;
+    if (isApplyingCloudSnapshotRef.current) return;
     accountSyncVersionRef.current += 1;
     hasPendingLocalAccountChangesRef.current = true;
   };
@@ -6918,8 +6949,8 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (focusPresetBoundary && lockedTimerMode !== null) {
       publishTimerLockState(null, null);
     }
+    markAccountSyncDirty();
     if (taskUnitsChanged) {
-      markAccountSyncDirty();
       setTasks(prev => convertTaskPomodoroUnits(prev, settings, safeSettings));
     }
     setSettings(safeSettings);
@@ -6932,6 +6963,7 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   };
 
   const clearLogs = () => {
+    markAccountSyncDirty();
     logsRef.current = [];
     setLogs([]);
     setPomodoroCount(0);
